@@ -8,6 +8,8 @@ export const tagSchema = z.object({
   name: z.string().min(1),
   /** Notes wearing it, so the useful ones can come first. */
   usageCount: z.number().int(),
+  /** A palette id from `presetTags.ts`, or `null` for the plain chip. */
+  color: z.string().nullable(),
 });
 
 export type Tag = z.infer<typeof tagSchema>;
@@ -42,3 +44,8 @@ export async function setNoteTags(noteId: NoteId, tags: readonly string[]): Prom
   });
 }
 
+
+/** Paints a tag with one of the mesh palettes, or `null` for the plain look. */
+export async function setTagColor(id: string, color: string | null): Promise<Tag> {
+  return callCommand("tags_set_color", tagSchema, { id, color });
+}

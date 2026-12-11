@@ -417,6 +417,15 @@ html.note-surface body {
     -webkit-mask: var(--link-icon) center / contain no-repeat;
   }
 
+  /* A link to another note: solid rather than dashed, so it reads as a way
+     through the notes and not as an address that leaves the app. */
+  .note-body a[href^="note://"] {
+    color: var(--app-accent, var(--app-link));
+    text-decoration: underline solid;
+    text-decoration-thickness: 1.5px;
+    font-weight: 550;
+  }
+
   .note-body strong {
     font-weight: 680;
   }
@@ -428,6 +437,91 @@ html.note-surface body {
     height: 0;
     pointer-events: none;
     color: var(--app-content-muted);
+  }
+
+  /* The tags that come with the app. A mesh rather than a two-stop gradient:
+     several soft blobs of colour laid over a base, so each chip looks lit from
+     within. The hues are fixed on purpose — these are labels meant to be
+     spotted across a screen of cards, on any theme and any note colour — and
+     the ink is white over a darkened base so it stays legible on all of them. */
+  .tag-mesh {
+    color: #fff;
+    text-shadow: 0 1px 2px rgb(0 0 0 / 0.25);
+    background-color: var(--mesh-base);
+    background-image:
+      radial-gradient(at 12% 18%, var(--mesh-a) 0, transparent 55%),
+      radial-gradient(at 88% 12%, var(--mesh-b) 0, transparent 50%),
+      radial-gradient(at 78% 92%, var(--mesh-c) 0, transparent 55%),
+      radial-gradient(at 8% 96%, var(--mesh-d) 0, transparent 50%);
+    background-size: 100% 100%;
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.28),
+      0 1px 3px rgb(0 0 0 / 0.12);
+  }
+
+  .tag-mesh-important {
+    --mesh-base: oklch(56% 0.21 25);
+    --mesh-a: oklch(72% 0.19 40);
+    --mesh-b: oklch(62% 0.25 15);
+    --mesh-c: oklch(60% 0.24 350);
+    --mesh-d: oklch(78% 0.16 65);
+  }
+
+  .tag-mesh-priority {
+    --mesh-base: oklch(50% 0.2 285);
+    --mesh-a: oklch(68% 0.2 300);
+    --mesh-b: oklch(62% 0.2 255);
+    --mesh-c: oklch(66% 0.22 330);
+    --mesh-d: oklch(70% 0.15 220);
+  }
+
+  .tag-mesh-todo {
+    --mesh-base: oklch(52% 0.14 170);
+    --mesh-a: oklch(76% 0.16 150);
+    --mesh-b: oklch(70% 0.13 200);
+    --mesh-c: oklch(64% 0.15 230);
+    --mesh-d: oklch(82% 0.15 120);
+  }
+
+  .tag-mesh-ocean {
+    --mesh-base: oklch(48% 0.14 245);
+    --mesh-a: oklch(70% 0.14 220);
+    --mesh-b: oklch(60% 0.16 265);
+    --mesh-c: oklch(72% 0.12 195);
+    --mesh-d: oklch(64% 0.13 235);
+  }
+
+  .tag-mesh-sunset {
+    --mesh-base: oklch(58% 0.19 45);
+    --mesh-a: oklch(80% 0.15 80);
+    --mesh-b: oklch(64% 0.21 20);
+    --mesh-c: oklch(62% 0.2 350);
+    --mesh-d: oklch(74% 0.17 60);
+  }
+
+  .tag-mesh-grape {
+    --mesh-base: oklch(44% 0.17 320);
+    --mesh-a: oklch(64% 0.2 330);
+    --mesh-b: oklch(56% 0.18 295);
+    --mesh-c: oklch(68% 0.17 350);
+    --mesh-d: oklch(58% 0.16 270);
+  }
+
+  .tag-mesh-gold {
+    --mesh-base: oklch(62% 0.13 75);
+    --mesh-a: oklch(84% 0.14 95);
+    --mesh-b: oklch(70% 0.15 60);
+    --mesh-c: oklch(66% 0.12 45);
+    --mesh-d: oklch(80% 0.12 110);
+  }
+
+  /* Picked: a ring in the chip's own ink instead of the accent fill an ordinary
+     tag gets, which would hide the gradient that makes it a preset. */
+  .tag-mesh-chosen {
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.28),
+      0 0 0 2px var(--app-surface, #fff),
+      0 0 0 4px color-mix(in oklab, var(--mesh-base) 80%, transparent);
   }
 
   @media (prefers-reduced-motion: reduce) {

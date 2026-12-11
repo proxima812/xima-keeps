@@ -6,7 +6,8 @@ import { describeError } from "@/shared/api/errors";
 import { useT } from "@/shared/i18n";
 import type { NoteId } from "@/shared/types/ids";
 
-import { deleteTag, ensureTag, listTags, setNoteTags, tagsOfNote } from "../api";
+import { deleteTag, ensureTag, listTags, setNoteTags, setTagColor, tagsOfNote } from "../api";
+import { PRESET_TAGS, presetClass, TAG_PALETTES, tagPaint } from "../presetTags";
 
 /**
  * Where a note is filed: its tags.
@@ -25,6 +26,8 @@ export function NoteFiling({ noteId }: { readonly noteId: NoteId }): React.JSX.E
   const client = useQueryClient();
   const [newTag, setNewTag] = useState("");
   const [editing, setEditing] = useState(false);
+  /** The tag whose colour is being chosen, in edit mode. */
+  const [painting, setPainting] = useState<string | null>(null);
 
   const allTags = useQuery({ queryKey: ["tags"], queryFn: listTags });
   const noteTags = useQuery({ queryKey: ["note-tags", noteId], queryFn: () => tagsOfNote(noteId) });
@@ -45,6 +48,15 @@ export function NoteFiling({ noteId }: { readonly noteId: NoteId }): React.JSX.E
     },
   });
 
+  // A preset is a tag like any other, made the first time it is picked.
+  const pickPreset = useMutation({
+    mutationFn: ensureTag,
+    onSuccess: async (tag) => {
+      await client.invalidateQueries({ queryKey: ["tags"] });
+      saveTags.mutate(toggle(chosenTags, tag.id));
+    },
+  });
+
   const addTag = useMutation({
     mutationFn: ensureTag,
     onSuccess: async (tag) => {
@@ -52,6 +64,12 @@ export function NoteFiling({ noteId }: { readonly noteId: NoteId }): React.JSX.E
       await client.invalidateQueries({ queryKey: ["tags"] });
       saveTags.mutate([...(noteTags.data ?? []).map((item) => item.id), tag.id]);
     },
+  });
+
+  const paint = useMutation({
+    mutationFn: (input: { readonly id: string; readonly color: string | null }) =>
+      setTagColor(input.id, input.color),
+    onSuccess: refresh,
   });
 
   const removeTag = useMutation({
@@ -65,13 +83,26 @@ export function NoteFiling({ noteId }: { readonly noteId: NoteId }): React.JSX.E
     },
   });
 
-  const error = saveTags.error ?? addTag.error ?? removeTag.error;
-  const busy = saveTags.isPending || removeTag.isPending;
+  const error =
+    saveTags.error ?? addTag.error ?? removeTag.error ?? pickPreset.error ?? paint.error;
+  const busy = saveTags.isPending || removeTag.isPending || pickPreset.isPending;
 
   const toggle = (ids: readonly string[], id: string): string[] =>
     ids.includes(id) ? ids.filter((item) => item !== id) : [...ids, id];
 
   const chosenTags = (noteTags.data ?? []).map((item) => item.id);
+
+  // The presets in the language on screen. Their tags are left out of the list
+  // below, so the same chip does not appear twice in one panel.
+  const presets = PRESET_TAGS.map((preset) => {
+    const name = t(preset.labelKey);
+    const tag = (allTags.data ?? []).find(
+      (item) => item.name.toLocaleLowerCase() === name.toLocaleLowerCase(),
+    );
+    return { ...preset, name, tag };
+  });
+  const presetIds = new Set(presets.flatMap((preset) => (preset.tag === undefined ? [] : [preset.tag.id])));
+  const ownTags = (allTags.data ?? []).filter((tag) => !presetIds.has(tag.id));
 
   return (
     <section
@@ -81,7 +112,7 @@ export function NoteFiling({ noteId }: { readonly noteId: NoteId }): React.JSX.E
     >
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-content-muted text-sm font-medium">{t("filing.title")}</h3>
-        {(allTags.data ?? []).length > 0 && (
+        {ownTags.length > 0 && (
           <button
             type="button"
             aria-pressed={editing}
@@ -95,10 +126,41 @@ export function NoteFiling({ noteId }: { readonly noteId: NoteId }): React.JSX.E
         )}
       </div>
       <div className="flex flex-wrap gap-2">
-        {(allTags.data ?? []).map((tag) => {
+        {presets.map((preset) => {
+          const chosen = preset.tag !== undefined && chosenTags.includes(preset.tag.id);
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              aria-pressed={chosen}
+              disabled={busy}
+              onClick={() => {
+                if (preset.tag === undefined) {
+                  pickPreset.mutate(preset.name);
+                } else {
+                  saveTags.mutate(toggle(chosenTags, preset.tag.id));
+                }
+              }}
+              className={`${presetClass(preset.id)} flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm font-semibold transition-opacity disabled:opacity-40 ${
+                chosen ? "tag-mesh-chosen" : "opacity-55"
+              }`}
+            >
+              {chosen && <Check className="size-4" />}
+              {preset.name}
+            </button>
+          );
+        })}
+      </div>
+      <div className="flex flex-wrap gap-2">
+        {ownTags.map((tag) => {
           const chosen = chosenTags.includes(tag.id);
+          const preset = tagPaint(tag.name, tag.color);
           const frame = `flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm ${
-            chosen ? "bg-accent text-accent-content" : "bg-surface-raised text-content-muted"
+            preset !== null
+              ? `${presetClass(preset)} font-semibold ${chosen ? "tag-mesh-chosen" : "opacity-55"}`
+              : chosen
+                ? "bg-accent text-accent-content"
+                : "bg-surface-raised text-content-muted"
           }`;
 
           // Two controls cannot nest in one button, so the editing chip is a
@@ -106,7 +168,17 @@ export function NoteFiling({ noteId }: { readonly noteId: NoteId }): React.JSX.E
           if (editing) {
             return (
               <span key={tag.id} className={frame}>
-                {tag.name}
+                <button
+                  type="button"
+                  aria-pressed={painting === tag.id}
+                  aria-label={t("filing.paint", { name: tag.name })}
+                  onClick={() => {
+                    setPainting(painting === tag.id ? null : tag.id);
+                  }}
+                  className="min-h-11"
+                >
+                  {tag.name}
+                </button>
                 <button
                   type="button"
                   aria-label={t("filing.removeTag", { name: tag.name })}
@@ -139,6 +211,36 @@ export function NoteFiling({ noteId }: { readonly noteId: NoteId }): React.JSX.E
           );
         })}
       </div>
+      {editing && painting !== null && (
+        <div role="radiogroup" aria-label={t("filing.palette")} className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            role="radio"
+            aria-checked={ownTags.find((tag) => tag.id === painting)?.color == null}
+            aria-label={t("filing.paletteNone")}
+            onClick={() => {
+              paint.mutate({ id: painting, color: null });
+            }}
+            className="bg-surface-raised border-content/20 size-9 rounded-full border-2"
+          />
+          {TAG_PALETTES.map((palette) => (
+            <button
+              key={palette}
+              type="button"
+              role="radio"
+              aria-checked={ownTags.find((tag) => tag.id === painting)?.color === palette}
+              aria-label={palette}
+              onClick={() => {
+                paint.mutate({ id: painting, color: palette });
+              }}
+              className={`${presetClass(palette)} size-9 rounded-full ${
+                ownTags.find((tag) => tag.id === painting)?.color === palette ? "tag-mesh-chosen" : ""
+              }`}
+            />
+          ))}
+        </div>
+      )}
+
       {/* Un-picking chips one by one is fine for one; someone who opened this
           panel by accident and tapped a few wants them all off at once. The
           tags themselves stay — this takes them off this note only, which is

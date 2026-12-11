@@ -126,6 +126,8 @@ pub struct Note {
     pub is_favorite: bool,
     pub is_archived: bool,
     pub is_readonly: bool,
+    /// Behind the device lock: hidden from search and from its card.
+    pub is_locked: bool,
     pub position: i64,
     pub word_count: i64,
     pub char_count: i64,
@@ -168,6 +170,7 @@ pub struct NotePatch {
     pub is_favorite: Option<bool>,
     pub is_archived: Option<bool>,
     pub is_readonly: Option<bool>,
+    pub is_locked: Option<bool>,
     pub position: Option<i64>,
 }
 
@@ -185,8 +188,38 @@ impl NotePatch {
             && self.is_favorite.is_none()
             && self.is_archived.is_none()
             && self.is_readonly.is_none()
+            && self.is_locked.is_none()
             && self.position.is_none()
     }
+}
+
+/// The scheme a link to another note is written with inside a document.
+pub const NOTE_LINK_SCHEME: &str = "note://";
+
+/// How long a note has to sit untouched before the next edit keeps a version of
+/// what it said. Ten minutes groups a burst of typing into one version without
+/// letting a whole afternoon's rewriting collapse into it.
+pub const VERSION_INTERVAL_MILLIS: i64 = 10 * 60 * 1000;
+
+/// Versions kept per note, oldest dropped first.
+pub const VERSIONS_KEPT: i64 = 50;
+
+/// Ids of the notes a document links to, each once, in order of appearance.
+///
+/// Read straight out of the serialised document rather than by walking it: a
+/// link is an `href` that starts with the scheme and carries a UUID, and that
+/// shape is unambiguous in the JSON text.
+#[must_use]
+pub fn linked_note_ids(content_json: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for (start, _) in content_json.match_indices(NOTE_LINK_SCHEME) {
+        let rest = &content_json[start + NOTE_LINK_SCHEME.len()..];
+        let candidate: String = rest.chars().take(36).collect();
+        if uuid::Uuid::parse_str(&candidate).is_ok() && !found.contains(&candidate) {
+            found.push(candidate);
+        }
+    }
+    found
 }
 
 /// Counts words and characters the way the editor footer reports them.

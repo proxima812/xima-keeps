@@ -15,7 +15,7 @@ use std::io::Read as _;
 use std::path::Path;
 
 use rusqlite::backup::Backup;
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension as _};
 use sha2::{Digest as _, Sha256};
 
 use crate::domain::backup::BackupContents;
@@ -75,6 +75,154 @@ impl Database {
         // copy does not carry, so both are re-asserted before anything reads.
         configure(&guard)?;
         migrations::apply(&mut guard, now_millis)?;
+        Ok(())
+    }
+}
+
+/// The table a backup file carries the attachment files in.
+///
+/// A backup is one file the person can put anywhere, so the photos travel
+/// inside it rather than beside it: added to the copy after the snapshot, read
+/// out again before the restore, and dropped from the live database after it.
+const PACKED_FILES: &str = "backup_attachment_files";
+
+/// One plain file name, as `attachments.relative_path` always is.
+fn plain_name(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\'])
+}
+
+/// Copies every attachment file the snapshot refers to into it.
+///
+/// # Errors
+/// Fails when the snapshot cannot be written.
+pub fn pack_attachments(snapshot: &Path, root: &Path) -> AppResult<u32> {
+    let connection =
+        Connection::open(snapshot).map_err(|_| AppError::Backup(BackupError::WriteFailed))?;
+    let write_failed = |_| AppError::Backup(BackupError::WriteFailed);
+    connection
+        .execute_batch(&format!(
+            "CREATE TABLE IF NOT EXISTS {PACKED_FILES} (
+                 relative_path TEXT PRIMARY KEY,
+                 data          BLOB NOT NULL
+             ) WITHOUT ROWID;"
+        ))
+        .map_err(write_failed)?;
+
+    let names: Vec<String> = {
+        let mut statement = connection
+            .prepare(
+                "SELECT relative_path FROM attachments
+                 UNION SELECT thumbnail_path FROM attachments WHERE thumbnail_path IS NOT NULL",
+            )
+            .map_err(write_failed)?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(write_failed)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(write_failed)?
+    };
+
+    let mut packed = 0_u32;
+    for name in names.iter().filter(|name| plain_name(name)) {
+        // A file already gone from disk is left out rather than failing the
+        // whole backup: the note keeps its row and shows the file as missing.
+        let Ok(data) = std::fs::read(root.join(name)) else {
+            continue;
+        };
+        connection
+            .execute(
+                &format!(
+                    "INSERT OR REPLACE INTO {PACKED_FILES} (relative_path, data) VALUES (?1, ?2)"
+                ),
+                rusqlite::params![name, data],
+            )
+            .map_err(write_failed)?;
+        packed += 1;
+    }
+    Ok(packed)
+}
+
+/// Writes the files a backup carries into the attachments directory.
+///
+/// A backup made before files travelled inside one has no such table, which is
+/// not an error: it restores the notes and nothing else.
+///
+/// # Errors
+/// Fails when the backup cannot be read or a file cannot be written.
+pub fn unpack_attachments(source: &Path, root: &Path) -> AppResult<u32> {
+    let connection = open_readonly(source)?;
+    let present: bool = connection
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1",
+            [PACKED_FILES],
+            |_| Ok(()),
+        )
+        .optional()
+        .map_err(|_| AppError::Backup(BackupError::Corrupt))?
+        .is_some();
+    if !present {
+        return Ok(0);
+    }
+
+    std::fs::create_dir_all(root).map_err(FileSystemError::Io)?;
+    let mut statement = connection
+        .prepare(&format!("SELECT relative_path, data FROM {PACKED_FILES}"))
+        .map_err(|_| AppError::Backup(BackupError::Corrupt))?;
+    let mut rows = statement
+        .query([])
+        .map_err(|_| AppError::Backup(BackupError::Corrupt))?;
+    let mut unpacked = 0_u32;
+    while let Some(row) = rows
+        .next()
+        .map_err(|_| AppError::Backup(BackupError::Corrupt))?
+    {
+        let name: String = row
+            .get(0)
+            .map_err(|_| AppError::Backup(BackupError::Corrupt))?;
+        if !plain_name(&name) {
+            // A name with a path in it did not come from this app.
+            continue;
+        }
+        let data: Vec<u8> = row
+            .get(1)
+            .map_err(|_| AppError::Backup(BackupError::Corrupt))?;
+        std::fs::write(root.join(&name), data).map_err(FileSystemError::Io)?;
+        unpacked += 1;
+    }
+    Ok(unpacked)
+}
+
+impl Database {
+    /// After a restore: drops the carried files from the live database and
+    /// deletes files on disk that no restored row refers to any more.
+    ///
+    /// # Errors
+    /// Fails when the database cannot be written.
+    pub fn settle_attachments(&self, root: &Path) -> AppResult<()> {
+        let keep: std::collections::HashSet<String> = self.with_connection(|connection| {
+            connection
+                .execute_batch(&format!("DROP TABLE IF EXISTS {PACKED_FILES};"))
+                .map_err(AppError::from)?;
+            let mut statement = connection
+                .prepare(
+                    "SELECT relative_path FROM attachments
+                     UNION SELECT thumbnail_path FROM attachments WHERE thumbnail_path IS NOT NULL",
+                )
+                .map_err(AppError::from)?;
+            let rows = statement
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(AppError::from)?;
+            rows.collect::<Result<_, _>>().map_err(AppError::from)
+        })?;
+
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return Ok(());
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if !keep.contains(&name) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
         Ok(())
     }
 }

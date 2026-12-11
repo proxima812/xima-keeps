@@ -1,7 +1,8 @@
-import { useQuery } from "@tanstack/react-query";
-import { ArrowLeft, Search } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, Bookmark, BookmarkCheck, Paperclip, Search } from "lucide-react";
 import { useState } from "react";
 
+import { listSavedSearches, saveSearch } from "@/features/library/api";
 import { search, splitHighlights, type SearchHit } from "@/features/notes/api";
 import { describeError } from "@/shared/api/errors";
 import { useT } from "@/shared/i18n";
@@ -20,7 +21,10 @@ function SearchResult({
 
   const body = (
     <>
-      <p className="truncate font-medium">{title}</p>
+      <p className="flex items-center gap-1.5 truncate font-medium">
+        {hit.entity === "attachment" && <Paperclip className="size-4 shrink-0 opacity-60" />}
+        {title}
+      </p>
       <p className="text-content-muted mt-1 text-sm">
         {splitHighlights(hit.snippet).map((part, index) =>
           part.highlighted ? (
@@ -38,10 +42,11 @@ function SearchResult({
 
   const card = "bg-surface-raised rounded-2xl p-4";
 
-  // Only a note hit carries a note id. A task or an attachment matched inside
-  // some note, and this screen has nowhere to send those, so they are shown and
-  // left flat rather than made to look tappable and then doing nothing.
-  if (hit.entity !== "note") {
+  // A note hit and a file hit both carry the note to open — the core answers
+  // a file with the note it belongs to. A task matched inside some note this
+  // screen has nowhere to send, so it is shown flat rather than made to look
+  // tappable and then doing nothing.
+  if (hit.entity === "task") {
     return <li className={card}>{body}</li>;
   }
 
@@ -73,13 +78,30 @@ function SearchResult({
 export function SearchPage({
   onBack,
   onOpen,
+  initialQuery = "",
 }: {
   readonly onBack: () => void;
   readonly onOpen: (id: NoteId) => void;
+  /** A saved search being run again from the library. */
+  readonly initialQuery?: string;
 }): React.JSX.Element {
   const t = useT();
-  const [query, setQuery] = useState("");
+  const client = useQueryClient();
+  const [query, setQuery] = useState(initialQuery);
   const asked = query.trim().length > 0;
+
+  const saved = useQuery({ queryKey: ["saved-searches"], queryFn: listSavedSearches });
+  const alreadySaved = (saved.data ?? []).some(
+    (item) => item.text.trim().toLocaleLowerCase() === query.trim().toLocaleLowerCase(),
+  );
+  // Kept as a chip in the library: a search that is asked every week deserves
+  // a place next to the tags rather than being typed again.
+  const keep = useMutation({
+    mutationFn: () => saveSearch(query),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ["saved-searches"] });
+    },
+  });
 
   useBackGuard(true, onBack);
 
@@ -117,6 +139,20 @@ export function SearchPage({
           />
         </label>
       </header>
+
+      {asked && (
+        <button
+          type="button"
+          disabled={alreadySaved || keep.isPending}
+          onClick={() => {
+            keep.mutate();
+          }}
+          className="text-content-muted flex min-h-11 items-center gap-2 self-start px-1 text-sm disabled:opacity-50"
+        >
+          {alreadySaved ? <BookmarkCheck className="size-4" /> : <Bookmark className="size-4" />}
+          {alreadySaved ? t("saved.kept") : t("saved.keep")}
+        </button>
+      )}
 
       <section>
         {!asked && <p className="text-content-muted text-sm">{t("library.searchHint")}</p>}

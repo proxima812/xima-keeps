@@ -32,6 +32,8 @@ pub struct NoteFilter {
     pub tag_id: Option<TagId>,
     pub note_type: Option<super::NoteType>,
     pub pinned_only: bool,
+    /// Only notes wearing no tag at all.
+    pub untagged: bool,
     /// Only notes carrying a reminder still due after this instant.
     ///
     /// The instant is carried rather than read from a clock inside the query,

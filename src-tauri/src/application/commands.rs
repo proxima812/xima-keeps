@@ -16,9 +16,10 @@ use crate::error::{AppError, AppResult, PlatformError};
 use crate::state::AppState;
 
 use super::dto::{
-    AppIconCatalogDto, BackupOutcomeDto, BackupRecordDto, CommandResult, CreateNoteRequest,
-    LinkPreviewDto, ListNotesRequest, NoteDto, NoteSummaryDto, NoteWithRemindersDto, PageDto,
-    QuickNoteDto, QuickNoteSettingsDto, ReminderDto, ReminderSoundCatalogDto, ReminderSoundDto,
+    AddAttachmentRequest, AppIconCatalogDto, AttachmentDto, BackupOutcomeDto, BackupRecordDto,
+    CommandResult, CreateNoteRequest, HabitProgressDto, LinkPreviewDto, ListNotesRequest, NoteDto,
+    NoteSummaryDto, NoteVersionDto, NoteWithRemindersDto, PageDto, QuickNoteDto,
+    QuickNoteSettingsDto, ReminderDto, ReminderSoundCatalogDto, ReminderSoundDto, SavedSearchDto,
     SearchHitDto, SearchRequest, SnoozeSettingDto, TagDto, TaskDto, TaskProgressDto,
     UpdateNoteRequest, UpsertReminderRequest,
 };
@@ -182,19 +183,45 @@ pub async fn notes_restore(
 #[tauri::command]
 pub async fn notes_purge(state: State<'_, AppState>, id: String) -> Result<CommandResult<()>, ()> {
     let notes = Arc::clone(&state.notes);
-    Ok(blocking(move || notes.purge(&id)).await)
+    let attachments = Arc::clone(&state.attachments);
+    Ok(blocking(move || {
+        notes.purge(&id)?;
+        sweep_attachments(&attachments);
+        Ok(())
+    })
+    .await)
+}
+
+/// Gives back the space of files whose note is gone for good. A sweep that
+/// fails leaves files for the next one; it must not fail the purge that ran.
+fn sweep_attachments(attachments: &crate::application::attachments::AttachmentUseCases) {
+    if let Err(error) = attachments.sweep_orphans() {
+        tracing::warn!(code = error.code(), "attachment sweep failed");
+    }
 }
 
 #[tauri::command]
 pub async fn notes_empty_trash(state: State<'_, AppState>) -> Result<CommandResult<u32>, ()> {
     let notes = Arc::clone(&state.notes);
-    Ok(blocking(move || notes.empty_trash()).await)
+    let attachments = Arc::clone(&state.attachments);
+    Ok(blocking(move || {
+        let removed = notes.empty_trash()?;
+        sweep_attachments(&attachments);
+        Ok(removed)
+    })
+    .await)
 }
 
 #[tauri::command]
 pub async fn notes_purge_expired(state: State<'_, AppState>) -> Result<CommandResult<u32>, ()> {
     let notes = Arc::clone(&state.notes);
-    Ok(blocking(move || notes.purge_expired_trash()).await)
+    let attachments = Arc::clone(&state.attachments);
+    Ok(blocking(move || {
+        let removed = notes.purge_expired_trash()?;
+        sweep_attachments(&attachments);
+        Ok(removed)
+    })
+    .await)
 }
 
 #[tauri::command]
@@ -634,4 +661,190 @@ pub async fn links_preview(
 pub async fn links_forget_all(state: State<'_, AppState>) -> Result<CommandResult<()>, ()> {
     let links = Arc::clone(&state.links);
     Ok(blocking(move || links.forget_all()).await)
+}
+
+#[tauri::command]
+pub async fn attachments_list_for_note(
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<CommandResult<Vec<AttachmentDto>>, ()> {
+    let attachments = Arc::clone(&state.attachments);
+    Ok(blocking(move || {
+        attachments
+            .list_for_note(&note_id)
+            .map(|items| items.into_iter().map(AttachmentDto::from).collect())
+    })
+    .await)
+}
+
+#[tauri::command]
+pub async fn attachments_add(
+    state: State<'_, AppState>,
+    request: AddAttachmentRequest,
+) -> Result<CommandResult<AttachmentDto>, ()> {
+    let attachments = Arc::clone(&state.attachments);
+    Ok(blocking(move || attachments.add(request.into()).map(AttachmentDto::from)).await)
+}
+
+/// The file, or its card-sized copy, as a `data:` URL.
+#[tauri::command]
+pub async fn attachments_read(
+    state: State<'_, AppState>,
+    id: String,
+    thumbnail: bool,
+) -> Result<CommandResult<String>, ()> {
+    let attachments = Arc::clone(&state.attachments);
+    Ok(blocking(move || attachments.read(&id, thumbnail)).await)
+}
+
+#[tauri::command]
+pub async fn attachments_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<CommandResult<()>, ()> {
+    let attachments = Arc::clone(&state.attachments);
+    Ok(blocking(move || attachments.delete(&id)).await)
+}
+
+/// Saves a copy wherever the user picks. Answers whether they went through
+/// with it.
+#[tauri::command]
+pub async fn attachments_export(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<CommandResult<bool>, ()> {
+    let attachments = Arc::clone(&state.attachments);
+    Ok(blocking(move || attachments.export(&id)).await)
+}
+
+#[tauri::command]
+pub async fn tags_set_color(
+    state: State<'_, AppState>,
+    id: String,
+    color: Option<String>,
+) -> Result<CommandResult<TagDto>, ()> {
+    let organisation = Arc::clone(&state.organisation);
+    Ok(blocking(move || {
+        organisation
+            .set_tag_color(&id, color.as_deref())
+            .map(TagDto::from)
+    })
+    .await)
+}
+
+#[tauri::command]
+pub async fn notes_versions(
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<CommandResult<Vec<NoteVersionDto>>, ()> {
+    let library = Arc::clone(&state.library);
+    Ok(blocking(move || {
+        library
+            .versions(&note_id)
+            .map(|items| items.into_iter().map(NoteVersionDto::from).collect())
+    })
+    .await)
+}
+
+#[tauri::command]
+pub async fn notes_version_restore(
+    state: State<'_, AppState>,
+    note_id: String,
+    version_id: String,
+) -> Result<CommandResult<NoteDto>, ()> {
+    let library = Arc::clone(&state.library);
+    Ok(blocking(move || {
+        library
+            .restore_version(&note_id, &version_id)
+            .map(NoteDto::from)
+    })
+    .await)
+}
+
+/// The notes that link here, as cards.
+#[tauri::command]
+pub async fn notes_backlinks(
+    state: State<'_, AppState>,
+    note_id: String,
+) -> Result<CommandResult<Vec<NoteSummaryDto>>, ()> {
+    let library = Arc::clone(&state.library);
+    Ok(blocking(move || {
+        library
+            .backlinks(&note_id)
+            .map(|items| items.into_iter().map(NoteSummaryDto::from).collect())
+    })
+    .await)
+}
+
+/// The note for today, made the first time it is asked for.
+#[tauri::command]
+pub async fn notes_daily(
+    state: State<'_, AppState>,
+    start: i64,
+    end: i64,
+    title: String,
+) -> Result<CommandResult<NoteDto>, ()> {
+    let library = Arc::clone(&state.library);
+    Ok(blocking(move || library.daily_note(start, end, &title).map(NoteDto::from)).await)
+}
+
+#[tauri::command]
+pub async fn saved_searches_list(
+    state: State<'_, AppState>,
+) -> Result<CommandResult<Vec<SavedSearchDto>>, ()> {
+    let library = Arc::clone(&state.library);
+    Ok(blocking(move || {
+        library
+            .saved_searches()
+            .map(|items| items.into_iter().map(SavedSearchDto::from).collect())
+    })
+    .await)
+}
+
+#[tauri::command]
+pub async fn saved_searches_save(
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<CommandResult<SavedSearchDto>, ()> {
+    let library = Arc::clone(&state.library);
+    Ok(blocking(move || library.save_search(&text).map(SavedSearchDto::from)).await)
+}
+
+#[tauri::command]
+pub async fn saved_searches_delete(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<CommandResult<()>, ()> {
+    let library = Arc::clone(&state.library);
+    Ok(blocking(move || library.delete_saved_search(&id)).await)
+}
+
+/// How each habit is going, keyed by note id. `today` is the person's own
+/// calendar date.
+#[tauri::command]
+pub async fn habits_progress(
+    state: State<'_, AppState>,
+    note_ids: Vec<String>,
+    today: String,
+) -> Result<CommandResult<std::collections::HashMap<String, HabitProgressDto>>, ()> {
+    let library = Arc::clone(&state.library);
+    Ok(blocking(move || {
+        library.habits(&note_ids, &today).map(|items| {
+            items
+                .into_iter()
+                .map(|(id, progress)| (id, HabitProgressDto::from(progress)))
+                .collect()
+        })
+    })
+    .await)
+}
+
+#[tauri::command]
+pub async fn habits_toggle_day(
+    state: State<'_, AppState>,
+    note_id: String,
+    day: String,
+) -> Result<CommandResult<bool>, ()> {
+    let library = Arc::clone(&state.library);
+    Ok(blocking(move || library.toggle_habit_day(&note_id, &day)).await)
 }

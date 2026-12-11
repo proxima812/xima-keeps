@@ -1,7 +1,9 @@
 pub mod app_icons;
+pub mod attachments;
 pub mod backup;
 pub mod commands;
 pub mod dto;
+pub mod library;
 pub mod links;
 pub mod organisation;
 pub mod quick_notes;

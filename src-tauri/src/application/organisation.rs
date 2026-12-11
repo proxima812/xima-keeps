@@ -49,6 +49,28 @@ impl OrganisationUseCases {
     ///
     /// # Errors
     /// Fails on validation or a database error.
+    /// Paints a tag with one of the UI's palettes, or clears it.
+    ///
+    /// The core keeps the id as given but refuses anything that is not a short
+    /// plain word: it is a class name on the other side, not free text.
+    ///
+    /// # Errors
+    /// Fails when the id or the colour is malformed or the tag is gone.
+    pub fn set_tag_color(&self, id: &str, color: Option<&str>) -> AppResult<Tag> {
+        let id = TagId::parse(id)?;
+        let color = color.map(str::trim).filter(|color| !color.is_empty());
+        if let Some(color) = color {
+            let plain =
+                color.len() <= 32 && color.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+            if !plain {
+                return Err(crate::error::AppError::Validation(
+                    crate::error::ValidationError::Invalid { field: "color" },
+                ));
+            }
+        }
+        self.organisation.set_tag_color(id, color, self.clock.now())
+    }
+
     pub fn ensure_tag(&self, name: &str) -> AppResult<Tag> {
         let name = LabelName::new(name, "name")?;
         self.organisation.ensure_tag(&name, self.clock.now())
@@ -161,9 +183,19 @@ mod tests {
                 id: TagId::new(),
                 name: name.display().to_owned(),
                 usage_count: 0,
+                color: None,
             };
             tags.push(tag.clone());
             Ok(tag)
+        }
+
+        fn set_tag_color(&self, id: TagId, color: Option<&str>, _now: Timestamp) -> AppResult<Tag> {
+            let mut tags = self.tags.lock();
+            let tag = tags.iter_mut().find(|tag| tag.id == id).ok_or_else(|| {
+                AppError::Validation(crate::error::ValidationError::Invalid { field: "id" })
+            })?;
+            tag.color = color.map(str::to_owned);
+            Ok(tag.clone())
         }
 
         fn delete_tag(&self, id: TagId) -> AppResult<()> {

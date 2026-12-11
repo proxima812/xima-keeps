@@ -1,0 +1,18 @@
+[package]
+name = "tauri-plugin-launch"
+version = "0.1.0"
+authors = [ "Kamil M." ]
+description = "What the app was opened with — a shared text or file, a widget tap — plus the device lock and the home-screen widget."
+edition = "2021"
+rust-version = "1.77.2"
+exclude = ["/examples", "/dist-js", "/guest-js", "/node_modules"]
+links = "tauri-plugin-launch"
+
+[dependencies]
+tauri = { version = "2.11.3" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[build-dependencies]
+tauri-plugin = { version = "2.6.3", features = ["build"] }

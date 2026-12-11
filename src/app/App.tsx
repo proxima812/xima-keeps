@@ -8,7 +8,9 @@ import { reconcileReminderZone, topUpReminders } from "@/features/reminders/api"
 import { useReminderLaunchTarget } from "@/features/reminders/useReminderLaunchTarget";
 import { SettingsPage } from "@/features/settings/ui/SettingsPage";
 import { useDictationLaunch } from "@/features/quick-notes/useDictationLaunch";
+import { persistQueries } from "@/app/queryPersistence";
 import { LibraryPage } from "@/pages/LibraryPage";
+import { useLaunchRequests } from "@/app/useLaunchRequests";
 import { RemindersPage } from "@/pages/RemindersPage";
 import { SearchPage } from "@/pages/SearchPage";
 
@@ -23,21 +25,47 @@ import type { NoteId } from "@/shared/types/ids";
  * app and none of what the library screen needs. Paying for it on every cold
  * start bought nothing: the first thing anyone sees is a list.
  */
+const loadEditor = () => import("@/pages/NoteEditorPage");
+
 const NoteEditorPage = lazy(async () => {
-  const module = await import("@/pages/NoteEditorPage");
+  const module = await loadEditor();
   return { default: module.NoteEditorPage };
 });
+
+/**
+ * Not on cold start — but not on the first tap either. Once the list is on
+ * screen and the main thread is idle, the editor chunk is fetched and parsed,
+ * so opening the first note no longer waits for it.
+ */
+function preloadEditor(): void {
+  const load = (): void => {
+    void loadEditor();
+  };
+  if ("requestIdleCallback" in window) {
+    window.requestIdleCallback(load, { timeout: 2_000 });
+  } else {
+    setTimeout(load, 1_000);
+  }
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
       // Everything is local; refetching on focus costs battery and buys nothing.
       refetchOnWindowFocus: false,
-      staleTime: 10_000,
+      // Every write goes through this app and invalidates what it touched, so
+      // half a minute of trusting the cache costs nothing and saves a round trip on
+      // every screen change.
+      staleTime: 30_000,
+      // Kept for half an hour rather than five minutes: going back to a note
+      // read a while ago is the common case, not the exception.
+      gcTime: 30 * 60_000,
       retry: false,
     },
   },
 });
+
+persistQueries(queryClient);
 
 /**
  * Shown for the moment the editor takes to arrive.
@@ -54,7 +82,7 @@ function EditorLoading(): React.JSX.Element {
 type Route =
   | { readonly kind: "library" }
   | { readonly kind: "note"; readonly id: NoteId }
-  | { readonly kind: "search" }
+  | { readonly kind: "search"; readonly text?: string }
   | { readonly kind: "reminders" }
   | { readonly kind: "settings" };
 
@@ -99,6 +127,8 @@ function Shell(): React.JSX.Element {
     void purgeExpiredTrash().catch(() => {
       // Nothing on the first screen depends on this having run.
     });
+
+    preloadEditor();
   }, []);
 
   // A tapped reminder overrides whatever was on screen, including a note the
@@ -111,10 +141,20 @@ function Shell(): React.JSX.Element {
     setRoute({ kind: "library" });
   };
 
+  const openNote = (id: NoteId): void => {
+    setRoute({ kind: "note", id });
+  };
+
+  // «Поделиться» from another app, a row or a button on the widget: each
+  // lands on the note it is about, the way a tapped reminder does.
+  useLaunchRequests(openNote);
+
   if (route.kind === "note") {
     return (
       <Suspense fallback={<EditorLoading />}>
-        <NoteEditorPage id={route.id} onBack={toLibrary} />
+        {/* Keyed by the note, so following a link from one note to another
+            starts the editor afresh instead of keeping the first one's text. */}
+        <NoteEditorPage key={route.id} id={route.id} onBack={toLibrary} onOpenNote={openNote} />
       </Suspense>
     );
   }
@@ -122,6 +162,7 @@ function Shell(): React.JSX.Element {
   if (route.kind === "search") {
     return (
       <SearchPage
+        initialQuery={route.text ?? ""}
         onBack={toLibrary}
         onOpen={(id) => {
           setRoute({ kind: "note", id });
@@ -195,6 +236,9 @@ function Shell(): React.JSX.Element {
 
       <LibraryPage
         dictateOnOpen={dictateOnOpen}
+        onSearch={(text) => {
+          setRoute({ kind: "search", text });
+        }}
         onOpen={(id) => {
           setRoute({ kind: "note", id });
         }}

@@ -54,7 +54,54 @@
                  Edited on purpose in a generated file: `tauri android init`
                  writes this manifest, so re-running it brings the filter back
                  and the aliases have to be re-checked. -->
+
+            <!-- «Поделиться» from any app: a line of text or a link becomes a
+                 note, a photo or a file becomes a note carrying it. -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/*" />
+                <data android:mimeType="text/*" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="application/*" />
+            </intent-filter>
         </activity>
+
+        <!-- The home-screen widget. It draws what the app last wrote for it and
+             never opens the database itself. -->
+        <receiver
+            android:name=".NotesWidgetProvider"
+            android:exported="true"
+            android:label="@string/app_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/notes_widget_info" />
+        </receiver>
+
+        <!-- «Продиктовать заметку» in the quick-settings shade. -->
+        <service
+            android:name=".DictateTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_shortcut_dictate"
+            android:label="@string/tile_dictate"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
 
         <provider
           android:name="androidx.core.content.FileProvider"

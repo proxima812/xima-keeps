@@ -1,0 +1,7 @@
+[default]
+description = """
+Lets the WebView collect what the app was opened with (text or files shared from
+another app, a tap on the home-screen widget or the quick-settings tile), ask
+for the device's own lock before showing a locked note, and refresh the widget.
+"""
+permissions = ["allow-take-launch", "allow-authenticate", "allow-update-widget"]

@@ -31,9 +31,8 @@ export interface FormatAction {
 }
 
 /**
- * One definition of what the editor can do, so the always-visible bar and the
- * menu that pops up over a selection cannot disagree about an icon, a label or
- * what counts as active.
+ * One definition of what the editor can do: the icon, the label and what
+ * counts as active for each button the selection menu shows.
  *
  * Active state is read through `useEditorState` rather than off the editor
  * directly: Tiptap does not re-render React on every selection change, so a
@@ -108,6 +107,6 @@ export function useFormatActions(editor: Editor): readonly FormatAction[] {
   ];
 }
 
-/** The button itself is identical in both menus; only the width rule differs. */
+/** The look of one button in the selection menu. */
 export const FORMAT_BUTTON =
   "flex h-11 items-center justify-center rounded-xl transition-colors";

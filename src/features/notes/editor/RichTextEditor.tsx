@@ -2,12 +2,15 @@ import Link from "@tiptap/extension-link";
 import Placeholder from "@tiptap/extension-placeholder";
 import { mergeAttributes } from "@tiptap/react";
 import { EditorContent, useEditor, type Editor, type JSONContent } from "@tiptap/react";
+import { useRef } from "react";
 import StarterKit from "@tiptap/starter-kit";
 
+import { NOTE_LINK_PREFIX } from "@/features/library/api";
 import { useT } from "@/shared/i18n";
+import { noteId, type NoteId } from "@/shared/types/ids";
 
-import { FormatToolbar } from "./FormatToolbar";
 import { LinkPreviews } from "./LinkPreviewsExtension";
+import { NoteLinkPicker } from "./NoteLinkPicker";
 import { SelectionMenu } from "./SelectionMenu";
 
 /**
@@ -39,6 +42,10 @@ interface RichTextEditorProps {
   /** Used when there is no document yet, so existing plain notes open intact. */
   readonly initialText: string;
   readonly onChange: (snapshot: EditorSnapshot) => void;
+  /** The note being edited, so the link picker does not offer it to itself. */
+  readonly noteId: NoteId;
+  /** A tap on a link to another note. */
+  readonly onOpenNote: (id: NoteId) => void;
 }
 
 /**
@@ -71,13 +78,20 @@ export function RichTextEditor({
   initialJson,
   initialText,
   onChange,
+  noteId: self,
+  onOpenNote,
 }: RichTextEditorProps): React.JSX.Element {
   const t = useT();
+  // Read at tap time: the editor's props are fixed when it is built.
+  const openNote = useRef(onOpenNote);
+  openNote.current = onOpenNote;
   const editor = useEditor({
     extensions: [
       StarterKit.configure({
-        // Only the two levels the toolbar offers; a phone screen has no room
-        // for a six-level hierarchy and H1 competes with the note title.
+        // Only the two levels the selection menu offers; a phone screen has no
+        // room for a six-level hierarchy and H1 competes with the note title.
+        // Typing `## ` or `- ` still makes a heading or a list: the shortcuts
+        // are how formatting happens now that there is no bar for it.
         heading: { levels: [2, 3] },
         // Replaced below by the variant that tags the service.
         link: false,
@@ -91,7 +105,11 @@ export function RichTextEditor({
         // Tapping must not navigate: this WebView *is* the app, and following a
         // link inside it would replace the note with a web page and no way back.
         openOnClick: false,
-        protocols: ["http", "https", "mailto", "tel"],
+        protocols: ["http", "https", "mailto", "tel", "note"],
+        // `note://` is ours: a link to another note, followed by the handler
+        // below rather than by the WebView.
+        isAllowedUri: (url, context) =>
+          url.startsWith(NOTE_LINK_PREFIX) || context.defaultValidate(url),
       }),
       Placeholder.configure({ placeholder: t("editor.bodyPlaceholder") }),
       LinkPreviews,
@@ -106,6 +124,24 @@ export function RichTextEditor({
       attributes: {
         class: "note-body min-h-64 outline-none",
       },
+      // A tap on a note link opens that note. Every other link stays put,
+      // for the reason `openOnClick` is off.
+      handleClick: (view, position) => {
+        const link = view.state.doc
+          .resolve(position)
+          .marks()
+          .find((mark) => mark.type.name === "link");
+        const href = link?.attrs["href"];
+        if (typeof href !== "string" || !href.startsWith(NOTE_LINK_PREFIX)) {
+          return false;
+        }
+        try {
+          openNote.current(noteId(href.slice(NOTE_LINK_PREFIX.length)));
+        } catch {
+          return false;
+        }
+        return true;
+      },
     },
     onUpdate: ({ editor: current }) => {
       onChange(snapshotOf(current));
@@ -117,15 +153,12 @@ export function RichTextEditor({
   }
 
   return (
+    // No bar of buttons over the text: writing is the whole screen. Formatting
+    // is offered only over a selection, which is when someone has asked for it.
     <div className="flex flex-1 flex-col gap-3">
-      {/* Stuck below the status bar, not below the top of the window: `top: 0`
-          is measured from the viewport, which on an edge-to-edge screen starts
-          behind the clock and the battery. */}
-      <div className="sticky top-[env(safe-area-inset-top)] z-10 pt-1">
-        <FormatToolbar editor={editor} />
-      </div>
       <SelectionMenu editor={editor} />
       <EditorContent editor={editor} className="flex-1" />
+      <NoteLinkPicker editor={editor} self={self} />
     </div>
   );
 }

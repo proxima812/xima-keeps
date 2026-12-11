@@ -28,6 +28,7 @@ fn map_tag(row: &Row<'_>) -> rusqlite::Result<Tag> {
         id: row.get(0)?,
         name: row.get(1)?,
         usage_count: row.get(2)?,
+        color: row.get(3)?,
     })
 }
 
@@ -36,7 +37,8 @@ fn map_tag(row: &Row<'_>) -> rusqlite::Result<Tag> {
 const SELECT_TAGS: &str = "SELECT t.id, t.name,
             (SELECT COUNT(*) FROM note_tags nt
                JOIN notes n ON n.id = nt.note_id
-              WHERE nt.tag_id = t.id AND n.deleted_at IS NULL)
+              WHERE nt.tag_id = t.id AND n.deleted_at IS NULL),
+            t.color
        FROM tags t";
 
 fn not_found(entity: &'static str, id: &impl ToString) -> AppError {
@@ -105,6 +107,23 @@ impl OrganisationRepository for SqliteOrganisationRepository {
         })
     }
 
+    fn set_tag_color(&self, id: TagId, color: Option<&str>, now: Timestamp) -> AppResult<Tag> {
+        self.database.in_transaction(|transaction| {
+            let changed = transaction
+                .execute(
+                    "UPDATE tags SET color = ?1, updated_at = ?2 WHERE id = ?3",
+                    params![color, now.as_millis(), id],
+                )
+                .map_err(AppError::from)?;
+            if changed == 0 {
+                return Err(not_found("tag", &id));
+            }
+            transaction
+                .query_row(&format!("{SELECT_TAGS} WHERE t.id = ?1"), [id], map_tag)
+                .map_err(AppError::from)
+        })
+    }
+
     fn delete_tag(&self, id: TagId) -> AppResult<()> {
         self.database.with_connection(|connection| {
             // `note_tags` cascades, so the notes keep everything but the label.
@@ -155,6 +174,7 @@ impl OrganisationRepository for SqliteOrganisationRepository {
                             (SELECT COUNT(*) FROM note_tags c
                                JOIN notes n ON n.id = c.note_id
                               WHERE c.tag_id = t.id AND n.deleted_at IS NULL),
+                            t.color,
                             nt.note_id
                        FROM tags t
                        JOIN note_tags nt ON nt.tag_id = t.id
@@ -169,7 +189,7 @@ impl OrganisationRepository for SqliteOrganisationRepository {
                 .query(rusqlite::params_from_iter(ids))
                 .map_err(AppError::from)?;
             while let Some(row) = rows.next().map_err(AppError::from)? {
-                let note_id: NoteId = row.get(3).map_err(AppError::from)?;
+                let note_id: NoteId = row.get(4).map_err(AppError::from)?;
                 by_note
                     .entry(note_id)
                     .or_default()

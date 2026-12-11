@@ -36,6 +36,10 @@ fn note_conditions(query: &SearchQuery) -> (String, Vec<Value>) {
     let mut conditions: Vec<String> = Vec::new();
     let mut params: Vec<Value> = Vec::new();
 
+    // What a locked note says is never found by typing it: a search results
+    // screen is exactly the over-the-shoulder view the lock is there to stop.
+    conditions.push("n.is_locked = 0".to_owned());
+
     if !query.include_trashed {
         conditions.push("n.deleted_at IS NULL".to_owned());
     }
@@ -131,18 +135,22 @@ impl SearchRepository for SqliteSearchRepository {
         }
 
         if Self::wants(query, SearchEntity::Attachment) {
-            branches.push(
-                "SELECT 'attachment' AS entity, a.id AS id, a.name AS title,
+            // The id is the note the file belongs to: a file is found in order
+            // to open the note it lives in, and the note obeys the same rules
+            // as a note hit — not in the trash, not locked.
+            branches.push(format!(
+                "SELECT 'attachment' AS entity, n.id AS id, a.name AS title,
                         snippet(attachments_fts, 2, ?, ?, '…', 12) AS snippet,
                         bm25(attachments_fts) AS rank
                  FROM attachments_fts
                  JOIN attachments a ON a.id = attachments_fts.attachment_id
-                 WHERE attachments_fts MATCH ? AND a.deleted_at IS NULL"
-                    .to_owned(),
-            );
+                 JOIN notes n ON n.id = a.note_id
+                 WHERE attachments_fts MATCH ? AND a.deleted_at IS NULL AND {note_where}"
+            ));
             params.push(Value::Text(HIGHLIGHT_OPEN.to_owned()));
             params.push(Value::Text(HIGHLIGHT_CLOSE.to_owned()));
             params.push(Value::Text(expression));
+            params.extend(note_params.iter().cloned());
         }
 
         if branches.is_empty() {

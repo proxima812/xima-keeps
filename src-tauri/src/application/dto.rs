@@ -109,6 +109,7 @@ pub struct NoteDto {
     pub is_favorite: bool,
     pub is_archived: bool,
     pub is_readonly: bool,
+    pub is_locked: bool,
     pub position: i64,
     pub word_count: i64,
     pub char_count: i64,
@@ -132,6 +133,7 @@ impl From<Note> for NoteDto {
             is_favorite: note.is_favorite,
             is_archived: note.is_archived,
             is_readonly: note.is_readonly,
+            is_locked: note.is_locked,
             position: note.position,
             word_count: note.word_count,
             char_count: note.char_count,
@@ -155,9 +157,12 @@ pub struct NoteSummaryDto {
     pub title: String,
     pub preview: String,
     pub color: Option<String>,
+    /// The attachment shown as the card's cover, like a page's og:image.
+    pub background: Option<String>,
     pub is_pinned: bool,
     pub is_favorite: bool,
     pub is_archived: bool,
+    pub is_locked: bool,
     pub word_count: i64,
     pub created_at: i64,
     pub updated_at: i64,
@@ -181,16 +186,21 @@ const PREVIEW_CHARS: usize = 160;
 
 impl From<Note> for NoteSummaryDto {
     fn from(note: Note) -> Self {
-        let preview: String = note
-            .content_text
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .collect::<Vec<&str>>()
-            .join(" ")
-            .chars()
-            .take(PREVIEW_CHARS)
-            .collect();
+        // A locked note's card says only that it exists: the words and the
+        // picture are what the lock is for, so they never leave the core.
+        let preview: String = if note.is_locked {
+            String::new()
+        } else {
+            note.content_text
+                .lines()
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .collect::<Vec<&str>>()
+                .join(" ")
+                .chars()
+                .take(PREVIEW_CHARS)
+                .collect()
+        };
 
         Self {
             id: note.id.to_string(),
@@ -198,9 +208,15 @@ impl From<Note> for NoteSummaryDto {
             title: note.title,
             preview,
             color: note.color,
+            background: if note.is_locked {
+                None
+            } else {
+                note.background
+            },
             is_pinned: note.is_pinned,
             is_favorite: note.is_favorite,
             is_archived: note.is_archived,
+            is_locked: note.is_locked,
             word_count: note.word_count,
             created_at: note.created_at.as_millis(),
             updated_at: note.updated_at.as_millis(),
@@ -298,6 +314,7 @@ pub struct UpdateNoteRequest {
     pub is_favorite: Option<bool>,
     pub is_archived: Option<bool>,
     pub is_readonly: Option<bool>,
+    pub is_locked: Option<bool>,
     pub position: Option<i64>,
 }
 
@@ -314,6 +331,7 @@ impl From<UpdateNoteRequest> for NotePatch {
             is_favorite: request.is_favorite,
             is_archived: request.is_archived,
             is_readonly: request.is_readonly,
+            is_locked: request.is_locked,
             position: request.position,
         }
     }
@@ -330,6 +348,8 @@ pub struct ListNotesRequest {
     pub note_type: Option<NoteType>,
     #[serde(default)]
     pub pinned_only: bool,
+    #[serde(default)]
+    pub untagged: bool,
     /// Only notes with a reminder still to come. The instant it is measured
     /// against is the core's own clock, not one the caller may send.
     #[serde(default)]
@@ -359,6 +379,7 @@ impl ListNotesRequest {
                 .transpose()?,
             note_type: self.note_type,
             pinned_only: self.pinned_only,
+            untagged: self.untagged,
             has_reminder_after: self.has_reminder.then_some(now),
             updated_after: self
                 .updated_after
@@ -569,6 +590,7 @@ pub struct TagDto {
     pub id: String,
     pub name: String,
     pub usage_count: i64,
+    pub color: Option<String>,
 }
 
 impl From<crate::domain::organisation::Tag> for TagDto {
@@ -577,6 +599,7 @@ impl From<crate::domain::organisation::Tag> for TagDto {
             id: tag.id.to_string(),
             name: tag.name,
             usage_count: tag.usage_count,
+            color: tag.color,
         }
     }
 }
@@ -825,6 +848,7 @@ mod tests {
             is_favorite: false,
             is_archived: false,
             is_readonly: false,
+            is_locked: false,
             position: 0,
             word_count: 2,
             char_count: 20,
@@ -851,6 +875,7 @@ mod tests {
             is_favorite: false,
             is_archived: false,
             is_readonly: false,
+            is_locked: false,
             position: 0,
             word_count: 1,
             char_count: 1000,
@@ -1015,5 +1040,117 @@ mod tests {
         assert_eq!(json["id"], "custom:beep.ogg");
         assert_eq!(json["label"], "beep");
         assert_eq!(json["kind"], "custom");
+    }
+}
+
+// --------------------------------------------------------- attachments --
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentDto {
+    pub id: String,
+    pub note_id: Option<String>,
+    pub name: String,
+    pub mime: String,
+    pub size_bytes: i64,
+    /// Whether a card-sized copy exists, so a list of photos need not read
+    /// the originals.
+    pub has_thumbnail: bool,
+    pub created_at: i64,
+}
+
+impl From<crate::domain::attachments::Attachment> for AttachmentDto {
+    fn from(attachment: crate::domain::attachments::Attachment) -> Self {
+        Self {
+            id: attachment.id.to_string(),
+            note_id: attachment.note_id.map(|id| id.to_string()),
+            name: attachment.name,
+            mime: attachment.mime,
+            size_bytes: attachment.size_bytes,
+            has_thumbnail: attachment.thumbnail_path.is_some(),
+            created_at: attachment.created_at.as_millis(),
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddAttachmentRequest {
+    pub note_id: String,
+    pub name: String,
+    pub mime: String,
+    /// Base64 of the file.
+    pub data: String,
+    /// Base64 of a small JPEG, for photos.
+    pub thumbnail: Option<String>,
+}
+
+impl From<AddAttachmentRequest> for crate::application::attachments::NewAttachment {
+    fn from(request: AddAttachmentRequest) -> Self {
+        Self {
+            note_id: request.note_id,
+            name: request.name,
+            mime: request.mime,
+            data: request.data,
+            thumbnail: request.thumbnail,
+        }
+    }
+}
+
+// ------------------------------------------------------------- library --
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteVersionDto {
+    pub id: String,
+    pub title: String,
+    pub content_text: String,
+    pub created_at: i64,
+}
+
+impl From<crate::domain::library::NoteVersion> for NoteVersionDto {
+    fn from(version: crate::domain::library::NoteVersion) -> Self {
+        Self {
+            id: version.id,
+            title: version.title,
+            content_text: version.content_text,
+            created_at: version.created_at.as_millis(),
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedSearchDto {
+    pub id: String,
+    pub name: String,
+    pub text: String,
+}
+
+impl From<crate::domain::library::SavedSearch> for SavedSearchDto {
+    fn from(search: crate::domain::library::SavedSearch) -> Self {
+        Self {
+            id: search.id,
+            name: search.name,
+            text: search.text,
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HabitProgressDto {
+    pub streak: u32,
+    pub done_today: bool,
+    pub days: Vec<String>,
+}
+
+impl From<crate::domain::library::HabitProgress> for HabitProgressDto {
+    fn from(progress: crate::domain::library::HabitProgress) -> Self {
+        Self {
+            streak: progress.streak,
+            done_today: progress.done_today,
+            days: progress.days,
+        }
     }
 }

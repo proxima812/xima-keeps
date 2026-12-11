@@ -52,6 +52,7 @@ export const noteSchema = z.object({
   isFavorite: z.boolean(),
   isArchived: z.boolean(),
   isReadonly: z.boolean(),
+  isLocked: z.boolean(),
   position: z.number().int(),
   wordCount: z.number().int(),
   charCount: z.number().int(),
@@ -69,9 +70,13 @@ export const noteSummarySchema = z.object({
   title: z.string(),
   preview: z.string(),
   color: z.string().nullable(),
+  /** Id of the attachment shown as the card's cover, like a page's og:image. */
+  background: z.string().nullable(),
   isPinned: z.boolean(),
   isFavorite: z.boolean(),
   isArchived: z.boolean(),
+  /** Behind the device lock; the core sends such a card without a preview. */
+  isLocked: z.boolean(),
   wordCount: z.number().int(),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
@@ -82,7 +87,7 @@ export const noteSummarySchema = z.object({
 
 export type NoteSummary = z.infer<typeof noteSummarySchema>;
 
-function pageSchema<T extends z.ZodType>(item: T) {
+export function pageSchema<T extends z.ZodType>(item: T) {
   return z.object({
     items: z.array(item),
     total: z.number().int(),
@@ -130,6 +135,9 @@ export interface ListNotesRequest {
   readonly tagId?: string | undefined;
   readonly noteType?: NoteType;
   readonly pinnedOnly?: boolean;
+  readonly hasReminder?: boolean;
+  readonly untagged?: boolean;
+  readonly updatedAfter?: number;
   readonly limit?: number;
   readonly offset?: number;
 }
@@ -152,10 +160,13 @@ export interface UpdateNoteRequest {
   readonly contentText?: string;
   readonly contentJson?: string | null;
   readonly color?: string | null;
+  /** The cover: an attachment id, or `null` for none. */
+  readonly background?: string | null;
   readonly isPinned?: boolean;
   readonly isFavorite?: boolean;
   readonly isArchived?: boolean;
   readonly isReadonly?: boolean;
+  readonly isLocked?: boolean;
 }
 
 export async function listNotes(request: ListNotesRequest = {}): Promise<Page<NoteSummary>> {

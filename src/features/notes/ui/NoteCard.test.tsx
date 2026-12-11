@@ -10,7 +10,9 @@ const note: NoteSummary = {
   title: "План на день",
   preview: "Главное за день",
   color: null,
+  background: null,
   isArchived: false,
+  isLocked: false,
   noteType: "text",
   createdAt: 0,
   updatedAt: 0,
@@ -125,6 +127,22 @@ describe("NoteCard tags", () => {
     );
 
     expect(screen.getByText("#работа #дом")).toBeInTheDocument();
+  });
+
+  it("paints a preset tag as a pill of its own, apart from the plain ones", () => {
+    render(
+      <ul>
+        <NoteCard
+          note={{ ...note, tags: ["Важно", "дом"] }}
+          busy={false}
+          onOpen={vi.fn()}
+          actions={inLibrary}
+        />
+      </ul>,
+    );
+
+    expect(screen.getByText("Важно")).toHaveClass("tag-mesh-important");
+    expect(screen.getByText("#дом")).toBeInTheDocument();
   });
 
   it("shows no tag line at all when the note wears none", () => {

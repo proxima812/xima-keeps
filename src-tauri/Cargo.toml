@@ -60,6 +60,9 @@ tauri-plugin-appicon = { path = "plugins/appicon" }
 # this one is called from the WebView, because the loudness of what the
 # microphone hears has to reach the screen while it is being heard.
 tauri-plugin-speech = { path = "plugins/speech" }
+# In-tree: what the app was opened with (a share, a widget tap), the device
+# lock for locked notes, and the home-screen widget. Called from the WebView.
+tauri-plugin-launch = { path = "plugins/launch" }
 
 [dev-dependencies]
 tempfile = "3"

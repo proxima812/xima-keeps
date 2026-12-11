@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::application::app_icons::AppIconUseCases;
+use crate::application::attachments::AttachmentUseCases;
 use crate::application::backup::BackupUseCases;
+use crate::application::library::LibraryUseCases;
 use crate::application::links::LinkUseCases;
 use crate::application::organisation::OrganisationUseCases;
 use crate::application::quick_notes::QuickNoteUseCases;
@@ -17,14 +19,18 @@ use crate::application::use_cases::{NoteUseCases, ReminderUseCases, SearchUseCas
 use crate::domain::clock::{SharedClock, SystemClock};
 use crate::error::AppResult;
 use crate::infrastructure::sqlite::{
-    Database, SqliteBackupArchive, SqliteBackupRepository, SqliteLinkPreviewRepository,
-    SqliteNoteRepository, SqliteOrganisationRepository, SqliteReminderRepository,
-    SqliteSearchRepository, SqliteSettingsRepository, SqliteTaskRepository,
+    Database, SqliteAttachmentRepository, SqliteBackupArchive, SqliteBackupRepository,
+    SqliteLibraryRepository, SqliteLinkPreviewRepository, SqliteNoteRepository,
+    SqliteOrganisationRepository, SqliteReminderRepository, SqliteSearchRepository,
+    SqliteSettingsRepository, SqliteTaskRepository,
 };
 use crate::platform::{AlarmClock, AppIconSwitch, DocumentStore};
 
 /// File name of the database inside the app's private directory.
 pub const DATABASE_FILE: &str = "organizer.sqlite";
+
+/// Directory, next to the database, holding the files attached to notes.
+pub const ATTACHMENTS_DIR: &str = "attachments";
 
 pub struct AppState {
     pub notes: Arc<NoteUseCases>,
@@ -36,6 +42,8 @@ pub struct AppState {
     pub quick_notes: Arc<QuickNoteUseCases>,
     pub tasks: Arc<TaskUseCases>,
     pub links: Arc<LinkUseCases>,
+    pub attachments: Arc<AttachmentUseCases>,
+    pub library: Arc<LibraryUseCases>,
     pub database: Arc<Database>,
     pub clock: SharedClock,
 }
@@ -87,15 +95,15 @@ impl AppState {
         ));
 
         let backup = Arc::new(BackupUseCases::new(
-            Arc::new(SqliteBackupArchive::new(
-                Arc::clone(&database),
-                Arc::clone(&clock),
-            )),
+            Arc::new(
+                SqliteBackupArchive::new(Arc::clone(&database), Arc::clone(&clock))
+                    .with_attachments(data_dir.join(ATTACHMENTS_DIR)),
+            ),
             Arc::new(SqliteBackupRepository::new(Arc::clone(&database))),
             Arc::clone(&reminder_repository)
                 as Arc<dyn crate::domain::reminders::ReminderRepository>,
             Arc::clone(&alarms),
-            documents,
+            Arc::clone(&documents),
             Arc::clone(&clock),
             staging_dir,
         ));
@@ -137,6 +145,17 @@ impl AppState {
                 Arc::new(SqliteLinkPreviewRepository::new(Arc::clone(&database))),
                 crate::platform::http_links::shared(),
                 Arc::clone(&clock),
+            )),
+            library: Arc::new(LibraryUseCases::new(
+                Arc::new(SqliteLibraryRepository::new(Arc::clone(&database))),
+                Arc::clone(&notes),
+                Arc::clone(&clock),
+            )),
+            attachments: Arc::new(AttachmentUseCases::new(
+                Arc::new(SqliteAttachmentRepository::new(Arc::clone(&database))),
+                documents,
+                Arc::clone(&clock),
+                data_dir.join(ATTACHMENTS_DIR),
             )),
             app_icons: Arc::new(AppIconUseCases::new(icons, settings)),
             backup,

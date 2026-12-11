@@ -1,4 +1,9 @@
 <resources>
     <string name="shortcut_dictate_short">"Продиктовать"</string>
     <string name="shortcut_dictate_long">"Продиктовать заметку"</string>
+    <string name="widget_description">"Закреплённые и последние заметки и быстрые кнопки"</string>
+    <string name="widget_new">"Новая заметка"</string>
+    <string name="widget_today">"Сегодня"</string>
+    <string name="widget_empty">"Откройте приложение, чтобы заполнить виджет"</string>
+    <string name="tile_dictate">"Продиктовать заметку"</string>
 </resources>

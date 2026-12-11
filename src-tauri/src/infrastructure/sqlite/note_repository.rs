@@ -10,16 +10,18 @@ use std::sync::Arc;
 use crate::domain::clock::{SharedClock, Timestamp};
 use crate::domain::ids::{NoteBlockId, NoteId};
 use crate::domain::notes::{
-    derive_title, measure, validate_content, validate_title, Note, NoteDraft, NoteFilter,
-    NotePatch, NoteRepository, NoteScope, NoteSort, NoteType, Page, PageRequest,
+    derive_title, linked_note_ids, measure, validate_content, validate_title, Note, NoteDraft,
+    NoteFilter, NotePatch, NoteRepository, NoteScope, NoteSort, NoteType, Page, PageRequest,
+    VERSIONS_KEPT, VERSION_INTERVAL_MILLIS,
 };
 use crate::error::{AppError, AppResult, DatabaseError, ValidationError};
 
 use super::Database;
 
-const NOTE_COLUMNS: &str = "id, note_type, title, content_text, content_json, color, background, \
-     is_pinned, is_favorite, is_archived, is_readonly, position, word_count, char_count, \
-     revision, created_at, updated_at, deleted_at";
+pub(super) const NOTE_COLUMNS: &str =
+    "id, note_type, title, content_text, content_json, color, background, \
+     is_pinned, is_favorite, is_archived, is_readonly, is_locked, position, word_count, \
+     char_count, revision, created_at, updated_at, deleted_at";
 
 pub struct SqliteNoteRepository {
     database: Arc<Database>,
@@ -33,7 +35,7 @@ impl SqliteNoteRepository {
     }
 }
 
-fn map_note(row: &Row<'_>) -> rusqlite::Result<Note> {
+pub(super) fn map_note(row: &Row<'_>) -> rusqlite::Result<Note> {
     let note_type: String = row.get("note_type")?;
     Ok(Note {
         id: row.get("id")?,
@@ -49,6 +51,7 @@ fn map_note(row: &Row<'_>) -> rusqlite::Result<Note> {
         is_favorite: row.get::<_, i64>("is_favorite")? != 0,
         is_archived: row.get::<_, i64>("is_archived")? != 0,
         is_readonly: row.get::<_, i64>("is_readonly")? != 0,
+        is_locked: row.get::<_, i64>("is_locked")? != 0,
         position: row.get("position")?,
         word_count: row.get("word_count")?,
         char_count: row.get("char_count")?,
@@ -76,6 +79,104 @@ fn require(connection: &Connection, id: NoteId) -> AppResult<Note> {
     })
 }
 
+/// Keeps what a note said before an edit, when the last kept version is old.
+///
+/// Called with the note as it stood before the change. An empty note has
+/// nothing worth going back to, and a version taken a minute ago already holds
+/// this burst of typing.
+pub(super) fn keep_version(
+    connection: &Connection,
+    note: &Note,
+    now: Timestamp,
+    force: bool,
+) -> AppResult<()> {
+    if note.title.is_empty() && note.content_text.trim().is_empty() {
+        return Ok(());
+    }
+    if !force {
+        let last: Option<i64> = connection
+            .query_row(
+                "SELECT MAX(created_at) FROM activity_history
+                  WHERE entity_type = 'note' AND entity_id = ?1 AND action = 'snapshot'",
+                [note.id.to_string()],
+                |row| row.get(0),
+            )
+            .map_err(AppError::from)?;
+        if last.is_some_and(|last| now.as_millis() - last < VERSION_INTERVAL_MILLIS) {
+            return Ok(());
+        }
+    }
+
+    let snapshot = serde_json::json!({
+        "title": note.title,
+        "contentText": note.content_text,
+        "contentJson": note.content_json,
+    });
+    connection
+        .execute(
+            "INSERT INTO activity_history (id, entity_type, entity_id, action, snapshot_json, created_at)
+             VALUES (?1, 'note', ?2, 'snapshot', ?3, ?4)",
+            rusqlite::params![
+                uuid::Uuid::now_v7().to_string(),
+                note.id.to_string(),
+                snapshot.to_string(),
+                now.as_millis(),
+            ],
+        )
+        .map_err(AppError::from)?;
+    connection
+        .execute(
+            "DELETE FROM activity_history
+              WHERE entity_type = 'note' AND entity_id = ?1 AND action = 'snapshot'
+                AND is_pinned = 0
+                AND id NOT IN (
+                    SELECT id FROM activity_history
+                     WHERE entity_type = 'note' AND entity_id = ?1 AND action = 'snapshot'
+                     ORDER BY created_at DESC LIMIT ?2)",
+            rusqlite::params![note.id.to_string(), VERSIONS_KEPT],
+        )
+        .map_err(AppError::from)?;
+    Ok(())
+}
+
+/// Versions of notes erased for good go with them: «erase» has to mean the
+/// words are gone, not that they moved to a table nobody looks at.
+fn forget_versions(connection: &Connection) -> AppResult<()> {
+    connection
+        .execute(
+            "DELETE FROM activity_history
+              WHERE entity_type = 'note'
+                AND NOT EXISTS (SELECT 1 FROM notes WHERE notes.id = activity_history.entity_id)",
+            [],
+        )
+        .map(|_| ())
+        .map_err(AppError::from)
+}
+
+/// Rewrites which notes this one links to, from its document.
+fn sync_links(
+    connection: &Connection,
+    id: NoteId,
+    content_json: Option<&str>,
+    now: Timestamp,
+) -> AppResult<()> {
+    connection
+        .execute("DELETE FROM note_links WHERE source_note_id = ?1", [&id])
+        .map_err(AppError::from)?;
+    for target in content_json.map(linked_note_ids).unwrap_or_default() {
+        // Only to notes that exist and are not this one; a link to a note
+        // erased since is text in the document and nothing more.
+        connection
+            .execute(
+                "INSERT OR IGNORE INTO note_links (source_note_id, target_note_id, link_type, created_at)
+                 SELECT ?1, id, 'link', ?3 FROM notes WHERE id = ?2 AND id <> ?1",
+                rusqlite::params![id.to_string(), target, now.as_millis()],
+            )
+            .map_err(AppError::from)?;
+    }
+    Ok(())
+}
+
 /// Builds the `WHERE` fragment for a filter along with its bound parameters.
 fn where_clause(filter: &NoteFilter) -> (String, Vec<Value>) {
     let mut conditions: Vec<String> = Vec::new();
@@ -97,6 +198,11 @@ fn where_clause(filter: &NoteFilter) -> (String, Vec<Value>) {
 
     if filter.pinned_only {
         conditions.push("notes.is_pinned = 1".to_owned());
+    }
+
+    if filter.untagged {
+        conditions
+            .push("NOT EXISTS (SELECT 1 FROM note_tags nt WHERE nt.note_id = notes.id)".to_owned());
     }
 
     if let Some(tag_id) = filter.tag_id {
@@ -235,6 +341,19 @@ impl NoteRepository for SqliteNoteRepository {
                 return Ok(existing);
             }
 
+            let changes_words = patch
+                .title
+                .as_ref()
+                .is_some_and(|title| *title != existing.title)
+                || patch
+                    .content_text
+                    .as_ref()
+                    .is_some_and(|text| *text != existing.content_text);
+            if changes_words {
+                keep_version(transaction, &existing, now, false)?;
+            }
+            let links = patch.content_json.clone();
+
             let mut assignments: Vec<String> = Vec::new();
             let mut params: Vec<Value> = Vec::new();
 
@@ -291,6 +410,7 @@ impl NoteRepository for SqliteNoteRepository {
                 ("is_favorite", patch.is_favorite),
                 ("is_archived", patch.is_archived),
                 ("is_readonly", patch.is_readonly),
+                ("is_locked", patch.is_locked),
             ] {
                 if let Some(value) = flag {
                     assignments.push(format!("{column} = ?"));
@@ -313,6 +433,10 @@ impl NoteRepository for SqliteNoteRepository {
             transaction
                 .execute(&sql, bound.as_slice())
                 .map_err(AppError::from)?;
+
+            if let Some(content_json) = links {
+                sync_links(transaction, id, content_json.as_deref(), now)?;
+            }
 
             require(transaction, id)
         })
@@ -363,6 +487,7 @@ impl NoteRepository for SqliteNoteRepository {
                     id: id.to_string(),
                 }));
             }
+            forget_versions(transaction)?;
             Ok(())
         })
     }
@@ -377,6 +502,7 @@ impl NoteRepository for SqliteNoteRepository {
                 None => transaction.execute("DELETE FROM notes WHERE deleted_at IS NOT NULL", []),
             }
             .map_err(AppError::from)?;
+            forget_versions(transaction)?;
             Ok(u32::try_from(affected).unwrap_or(u32::MAX))
         })
     }

@@ -52,6 +52,7 @@ pub fn run() {
         .plugin(tauri_plugin_documents::init())
         .plugin(tauri_plugin_appicon::init())
         .plugin(tauri_plugin_speech::init())
+        .plugin(tauri_plugin_launch::init())
         .setup(|app| {
             // The database lives in the app's private directory, which Android
             // wipes on uninstall and keeps out of reach of other apps.
@@ -121,6 +122,21 @@ pub fn run() {
             application::commands::tags_set_for_note,
             application::commands::app_icons_list,
             application::commands::app_icons_select,
+            application::commands::attachments_list_for_note,
+            application::commands::attachments_add,
+            application::commands::attachments_read,
+            application::commands::attachments_delete,
+            application::commands::attachments_export,
+            application::commands::tags_set_color,
+            application::commands::notes_versions,
+            application::commands::notes_version_restore,
+            application::commands::notes_backlinks,
+            application::commands::notes_daily,
+            application::commands::saved_searches_list,
+            application::commands::saved_searches_save,
+            application::commands::saved_searches_delete,
+            application::commands::habits_progress,
+            application::commands::habits_toggle_day,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

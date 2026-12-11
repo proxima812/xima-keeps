@@ -35,6 +35,11 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "link_previews",
         sql: include_str!("../../../migrations/0003_link_previews.sql"),
     },
+    Migration {
+        version: 4,
+        name: "locks_and_habits",
+        sql: include_str!("../../../migrations/0004_locks_and_habits.sql"),
+    },
 ];
 
 /// Highest schema version this build understands.

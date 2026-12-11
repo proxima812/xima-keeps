@@ -1,6 +1,13 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LayoutTemplate, Mic, Plus, Trash2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { CalendarDays, Mic, Plus, Repeat, Search, Trash2, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+import {
+  deleteSavedSearch,
+  habitsProgress,
+  listSavedSearches,
+  openDailyNote,
+} from "@/features/library/api";
 
 import {
   archiveNote,
@@ -11,21 +18,24 @@ import {
   restoreNote,
   trashNote,
   unarchiveNote,
+  updateNote,
+  type ListNotesRequest,
   TRASH_RETENTION_MS,
   type NoteScope,
   type NoteSummary,
 } from "@/features/notes/api";
-import { buildDoc, buildText, type NoteTemplate } from "@/features/notes/templates";
+import { prefetchNote } from "@/features/notes/noteCache";
 import { NoteCard, type NoteCardActions } from "@/features/notes/ui/NoteCard";
 import { listTags } from "@/features/organisation/api";
+import { presetClass, tagPaint } from "@/features/organisation/presetTags";
 import type { QuickNote } from "@/features/quick-notes/api";
 import { QuickNoteResult } from "@/features/quick-notes/ui/QuickNoteResult";
 import { VoiceCapture } from "@/features/quick-notes/ui/VoiceCapture";
 import { listNotesWithReminders } from "@/features/reminders/api";
-import { TemplatePicker } from "@/features/notes/ui/TemplatePicker";
 import { describeError } from "@/shared/api/errors";
-import { useT, type StringKey } from "@/shared/i18n";
-import { useBackGuard } from "@/shared/lib/useBackGuard";
+import { useLanguage, useT, type StringKey } from "@/shared/i18n";
+import { useAppName } from "@/shared/lib/useAppName";
+import { updateWidget } from "@/shared/platform/launch";
 import type { NoteId } from "@/shared/types/ids";
 import { ACTION_BUTTON_FLOATING, ACTION_BUTTON_SECONDARY } from "@/shared/ui/actionButton";
 
@@ -34,6 +44,53 @@ const TABS = [
   { scope: "archived", labelKey: "library.tabArchived" },
   { scope: "trash", labelKey: "library.tabTrash" },
 ] as const satisfies readonly { scope: NoteScope; labelKey: StringKey }[];
+
+/**
+ * Ways of narrowing the list that are not a tag. Each is one question the core
+ * already knows how to answer, so the filtering happens there, over every note,
+ * rather than over the hundred the screen happens to hold.
+ */
+const SMART_FILTERS = [
+  { id: "pinned", labelKey: "smart.pinned" },
+  { id: "reminders", labelKey: "smart.reminders" },
+  { id: "untagged", labelKey: "smart.untagged" },
+  { id: "week", labelKey: "smart.week" },
+  { id: "daily", labelKey: "smart.daily" },
+  { id: "habits", labelKey: "smart.habits" },
+] as const satisfies readonly { id: string; labelKey: StringKey }[];
+
+type SmartFilter = (typeof SMART_FILTERS)[number]["id"];
+
+/** One tag, or one smart filter, or neither — never both at once. */
+type Filter = { readonly kind: "tag"; readonly id: string } | { readonly kind: "smart"; readonly id: SmartFilter } | null;
+
+const WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+
+function requestFor(filter: Filter): Partial<ListNotesRequest> {
+  if (filter === null) {
+    return {};
+  }
+  if (filter.kind === "tag") {
+    return { tagId: filter.id };
+  }
+  switch (filter.id) {
+    case "pinned":
+      return { pinnedOnly: true };
+    case "reminders":
+      return { hasReminder: true };
+    case "untagged":
+      return { untagged: true };
+    case "week":
+      return { updatedAfter: Date.now() - WEEK_MS };
+    case "daily":
+      return { noteType: "daily_note", sort: "created_desc" };
+    case "habits":
+      return { noteType: "habit" };
+  }
+}
+
+/** How long the «Удалено · Отменить» line stays. */
+const UNDO_MS = 5_000;
 
 /** How often the trash re-reads the clock while it is on screen. */
 const TRASH_TICK_MS = 20_000;
@@ -52,16 +109,18 @@ function columnOf(notes: readonly NoteSummary[], index: 0 | 1): readonly NoteSum
 
 export function LibraryPage({
   onOpen,
+  onSearch,
   dictateOnOpen = false,
 }: {
   readonly onOpen: (id: NoteId) => void;
+  /** Opens the search screen with a saved search already typed in. */
+  readonly onSearch: (text: string) => void;
   /** True when the launcher shortcut asked for dictation rather than the list. */
   readonly dictateOnOpen?: boolean;
 }): React.JSX.Element {
   const client = useQueryClient();
   const t = useT();
   const [scope, setScope] = useState<NoteScope>("active");
-  const [templatesOpen, setTemplatesOpen] = useState(false);
 
   // Dictation has two pieces of screen: the sheet while it listens, and the
   // line afterwards saying what was made. The line stays until it is dismissed
@@ -70,14 +129,32 @@ export function LibraryPage({
   const [dictating, setDictating] = useState(dictateOnOpen);
   const [dictated, setDictated] = useState<QuickNote | null>(null);
 
-  // One tag at a time: narrowing by several at once would mostly produce empty
-  // screens people cannot explain to themselves.
-  const [filter, setFilter] = useState<string | null>(null);
+  // One filter at a time: narrowing by several at once would mostly produce
+  // empty screens people cannot explain to themselves.
+  const [filter, setFilter] = useState<Filter>(null);
   const tags = useQuery({ queryKey: ["tags"], queryFn: listTags });
+  const saved = useQuery({ queryKey: ["saved-searches"], queryFn: listSavedSearches });
+  const [appName] = useAppName();
+  const [language] = useLanguage();
 
+  // The key for «no filter» stays `""`: it is the list remembered between
+  // launches (see `queryPersistence.ts`).
+  const filterKey = filter === null ? "" : `${filter.kind}:${filter.id}`;
   const notes = useQuery({
-    queryKey: ["notes", scope, filter ?? ""],
-    queryFn: () => listNotes({ scope, limit: 100, tagId: filter ?? undefined }),
+    queryKey: ["notes", scope, filterKey],
+    queryFn: () => listNotes({ scope, limit: 100, ...requestFor(filter) }),
+  });
+
+  const tagColors = new Map((tags.data ?? []).map((tag) => [tag.name, tag.color] as const));
+
+  // Streaks for the habits on screen, in one read.
+  const habitIds = (notes.data?.items ?? [])
+    .filter((note) => note.noteType === "habit")
+    .map((note) => note.id);
+  const habits = useQuery({
+    queryKey: ["habits", habitIds],
+    queryFn: () => habitsProgress(habitIds, new Date()),
+    enabled: habitIds.length > 0,
   });
 
   // Every note's soonest firing, in one call rather than one per card. The
@@ -144,26 +221,79 @@ export function LibraryPage({
     };
   }, [scope]);
 
-  const add = useMutation({
-    mutationFn: () => createNote({}),
+  // The home-screen widget shows the top of this list — pinned first, then the
+  // latest — so it is redrawn whenever the unfiltered list arrives.
+  useEffect(() => {
+    if (scope !== "active" || filter !== null || notes.data === undefined) {
+      return;
+    }
+    void updateWidget({
+      title: appName,
+      empty: t("library.empty"),
+      items: notes.data.items.slice(0, 4).map((note) => ({
+        id: note.id,
+        title: note.title === "" ? t("common.untitled") : note.title,
+        pinned: note.isPinned,
+      })),
+    }).catch(() => {
+      // Off-device, or no widget placed: nothing to redraw.
+    });
+  }, [scope, filter, notes.data, appName, t]);
+
+  const today = useMutation({
+    mutationFn: () =>
+      openDailyNote(
+        new Date(),
+        new Date().toLocaleDateString(language, { day: "numeric", month: "long", year: "numeric" }),
+      ),
     onSuccess: (note) => {
+      client.setQueryData(["note", note.id], note);
       refresh();
       onOpen(note.id);
     },
   });
 
-  // A template is an ordinary note that simply arrives pre-filled, so it goes
-  // through the same create command and lands in the same editor.
-  const addFromTemplate = useMutation({
-    mutationFn: (template: NoteTemplate) =>
-      createNote({
-        noteType: template.noteType,
-        title: template.title,
-        contentJson: buildDoc(template),
-        contentText: buildText(template),
-      }),
+  const addHabit = useMutation({
+    mutationFn: () => createNote({ noteType: "habit", title: t("habit.newTitle") }),
     onSuccess: (note) => {
-      setTemplatesOpen(false);
+      client.setQueryData(["note", note.id], note);
+      refresh();
+      onOpen(note.id);
+    },
+  });
+
+  const forgetSearch = useMutation({
+    mutationFn: deleteSavedSearch,
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ["saved-searches"] });
+    },
+  });
+
+  const pin = useMutation({
+    mutationFn: (note: NoteSummary) => updateNote(note.id, { isPinned: !note.isPinned }),
+    onSuccess: (note) => {
+      client.setQueryData(["note", note.id], note);
+      refresh();
+    },
+  });
+
+  // The note that was just thrown out, for the line that offers it back.
+  const [undo, setUndo] = useState<{ readonly id: NoteId; readonly title: string } | null>(null);
+  const undoTimer = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (undoTimer.current !== null) {
+        window.clearTimeout(undoTimer.current);
+      }
+    },
+    [],
+  );
+
+  const add = useMutation({
+    mutationFn: () => createNote({}),
+    onSuccess: (note) => {
+      // The editor is about to ask for exactly this note; it already has it.
+      client.setQueryData(["note", note.id], note);
       refresh();
       onOpen(note.id);
     },
@@ -177,14 +307,23 @@ export function LibraryPage({
     onSuccess: refresh,
   });
 
-  const remove = useMutation({
-    mutationFn: (id: NoteId) => trashNote(id),
-    onSuccess: refresh,
-  });
-
   const restore = useMutation({
     mutationFn: (id: NoteId) => restoreNote(id),
     onSuccess: refresh,
+  });
+
+  const remove = useMutation({
+    mutationFn: (note: NoteSummary) => trashNote(note.id),
+    onSuccess: (_, note) => {
+      refresh();
+      if (undoTimer.current !== null) {
+        window.clearTimeout(undoTimer.current);
+      }
+      setUndo({ id: note.id, title: note.title === "" ? t("common.untitled") : note.title });
+      undoTimer.current = window.setTimeout(() => {
+        setUndo(null);
+      }, UNDO_MS);
+    },
   });
 
   const purge = useMutation({
@@ -192,15 +331,13 @@ export function LibraryPage({
     onSuccess: refresh,
   });
 
-  useBackGuard(templatesOpen, () => {
-    setTemplatesOpen(false);
-  });
-
   let busyId: NoteId | null = null;
   if (archive.isPending) {
     busyId = archive.variables.id;
   } else if (remove.isPending) {
-    busyId = remove.variables;
+    busyId = remove.variables.id;
+  } else if (pin.isPending) {
+    busyId = pin.variables.id;
   } else if (restore.isPending) {
     busyId = restore.variables;
   } else if (purge.isPending) {
@@ -235,7 +372,10 @@ export function LibraryPage({
         archive.mutate({ id: note.id, archived: note.isArchived });
       },
       onDelete: () => {
-        remove.mutate(note.id);
+        remove.mutate(note);
+      },
+      onPin: () => {
+        pin.mutate(note);
       },
     };
   };
@@ -247,6 +387,18 @@ export function LibraryPage({
       busy={busyId === note.id}
       actions={actionsFor(note)}
       reminderAt={nextReminder.get(note.id) ?? null}
+      tagColors={tagColors}
+      streak={
+        note.noteType === "habit"
+          ? {
+              days: habits.data?.[note.id]?.streak ?? 0,
+              doneToday: habits.data?.[note.id]?.doneToday ?? false,
+            }
+          : null
+      }
+      onIntent={() => {
+        prefetchNote(client, note.id);
+      }}
       onOpen={() => {
         onOpen(note.id);
       }}
@@ -265,8 +417,10 @@ export function LibraryPage({
     remove.error ??
     restore.error ??
     purge.error ??
-    add.error ??
-    addFromTemplate.error;
+    pin.error ??
+    today.error ??
+    addHabit.error ??
+    add.error;
 
   return (
     <div className="flex flex-col gap-4">
@@ -275,16 +429,29 @@ export function LibraryPage({
           now, on the line the search field used to occupy. Creating is no longer
           among them — it is the one action worth a thumb of its own. */}
       <div className="flex items-center justify-end gap-2">
+        {/* The day's note: one tap to the page for today, made on first use. */}
         <button
           type="button"
-          aria-label={t("library.templates")}
-          aria-expanded={templatesOpen}
+          aria-label={t("library.today")}
+          disabled={today.isPending}
           onClick={() => {
-            setTemplatesOpen(true);
+            today.mutate();
           }}
-          className={ACTION_BUTTON_SECONDARY}
+          className={`${ACTION_BUTTON_SECONDARY} disabled:opacity-40`}
         >
-          <LayoutTemplate className="size-5" />
+          <CalendarDays className="size-5" />
+        </button>
+
+        <button
+          type="button"
+          aria-label={t("library.newHabit")}
+          disabled={addHabit.isPending}
+          onClick={() => {
+            addHabit.mutate();
+          }}
+          className={`${ACTION_BUTTON_SECONDARY} disabled:opacity-40`}
+        >
+          <Repeat className="size-5" />
         </button>
 
         {/* Dictation is the faster way in, not the only one: a phone in a quiet
@@ -327,44 +494,93 @@ export function LibraryPage({
         />
       )}
 
-      {/* Filters only appear once there is something to filter by: an empty
-          row of chips on a fresh install is furniture, not a feature. */}
-      {(tags.data ?? []).length > 0 && (
-        <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1">
-          <button
-            type="button"
-            aria-pressed={filter === null}
-            onClick={() => {
-              setFilter(null);
-            }}
-            className={`min-h-11 shrink-0 rounded-xl px-3 text-sm ${
-              filter === null
-                ? "bg-accent text-accent-content"
-                : "bg-surface-raised text-content-muted"
-            }`}
+      {/* The filters: the questions the library always knows how to answer,
+          the searches someone kept, then their tags. One row, scrolled
+          sideways, so the list itself stays where the thumb expects it. */}
+      <div className="-mx-4 flex gap-2 overflow-x-auto px-4 pb-1">
+        <button
+          type="button"
+          aria-pressed={filter === null}
+          onClick={() => {
+            setFilter(null);
+          }}
+          className={`min-h-11 shrink-0 rounded-xl px-3 text-sm ${
+            filter === null ? "bg-accent text-accent-content" : "bg-surface-raised text-content-muted"
+          }`}
+        >
+          {t("filing.all")}
+        </button>
+        {SMART_FILTERS.map((smart) => {
+          const chosen = filter?.kind === "smart" && filter.id === smart.id;
+          return (
+            <button
+              key={smart.id}
+              type="button"
+              aria-pressed={chosen}
+              onClick={() => {
+                setFilter(chosen ? null : { kind: "smart", id: smart.id });
+              }}
+              className={`min-h-11 shrink-0 rounded-xl px-3 text-sm ${
+                chosen ? "bg-accent text-accent-content" : "bg-surface-raised text-content-muted"
+              }`}
+            >
+              {t(smart.labelKey)}
+            </button>
+          );
+        })}
+        {(saved.data ?? []).map((search) => (
+          <span
+            key={search.id}
+            className="bg-surface-raised text-content-muted flex min-h-11 shrink-0 items-center rounded-xl text-sm"
           >
-            {t("filing.all")}
-          </button>
-          {(tags.data ?? []).map((tag) => {
-            const chosen = filter === tag.id;
-            return (
-              <button
-                key={tag.id}
-                type="button"
-                aria-pressed={chosen}
-                onClick={() => {
-                  setFilter(chosen ? null : tag.id);
-                }}
-                className={`min-h-11 shrink-0 rounded-xl px-3 text-sm ${
-                  chosen ? "bg-accent text-accent-content" : "bg-surface-raised text-content-muted"
-                }`}
-              >
-                #{tag.name}
-              </button>
-            );
-          })}
-        </div>
-      )}
+            <button
+              type="button"
+              aria-label={t("saved.run", { name: search.name })}
+              onClick={() => {
+                onSearch(search.text);
+              }}
+              className="flex min-h-11 items-center gap-1.5 pl-3"
+            >
+              <Search className="size-3.5" />
+              {search.name}
+            </button>
+            <button
+              type="button"
+              aria-label={t("saved.delete", { name: search.name })}
+              disabled={forgetSearch.isPending}
+              onClick={() => {
+                forgetSearch.mutate(search.id);
+              }}
+              className="flex size-11 items-center justify-center opacity-60 disabled:opacity-30"
+            >
+              <X className="size-3.5" />
+            </button>
+          </span>
+        ))}
+        {(tags.data ?? []).map((tag) => {
+          const chosen = filter?.kind === "tag" && filter.id === tag.id;
+          const paint = tagPaint(tag.name, tag.color);
+          return (
+            <button
+              key={tag.id}
+              type="button"
+              aria-pressed={chosen}
+              onClick={() => {
+                setFilter(chosen ? null : { kind: "tag", id: tag.id });
+              }}
+              className={`min-h-11 shrink-0 rounded-xl px-3 text-sm ${
+                paint !== null
+                  ? `${presetClass(paint)} font-semibold ${chosen ? "tag-mesh-chosen" : ""}`
+                  : chosen
+                    ? "bg-accent text-accent-content"
+                    : "bg-surface-raised text-content-muted"
+              }`}
+            >
+              {paint === null ? `#${tag.name}` : tag.name}
+            </button>
+          );
+        })}
+      </div>
 
       <div role="tablist" className="bg-surface-sunken flex gap-1 rounded-2xl p-1">
         {TABS.map((tab) => {
@@ -435,6 +651,27 @@ export function LibraryPage({
 
       {failure !== null && <p className="text-danger text-sm">{describeError(failure, t)}</p>}
 
+      {/* Thrown out by a swipe that may not have been meant: the note is in
+          the trash either way, and this puts it back without going there. */}
+      {undo !== null && (
+        <div
+          role="status"
+          className="bg-content text-surface fixed bottom-[calc(1.5rem+env(safe-area-inset-bottom))] left-4 z-30 flex max-w-[calc(100%-7.5rem)] items-center gap-3 rounded-2xl py-2 pr-2 pl-4 shadow-lg"
+        >
+          <span className="min-w-0 truncate text-sm">{t("undo.deleted", { title: undo.title })}</span>
+          <button
+            type="button"
+            onClick={() => {
+              restore.mutate(undo.id);
+              setUndo(null);
+            }}
+            className="text-accent min-h-11 shrink-0 rounded-xl px-3 text-sm font-semibold"
+          >
+            {t("undo.action")}
+          </button>
+        </div>
+      )}
+
       {/* The one thing this screen is for, in the corner a thumb already rests
           in. Fixed to the window rather than to the list: it is as reachable at
           the top of a hundred notes as at the bottom of them. */}
@@ -449,18 +686,6 @@ export function LibraryPage({
       >
         <Plus className="size-7" />
       </button>
-
-      {templatesOpen && (
-        <TemplatePicker
-          busy={addFromTemplate.isPending}
-          onPick={(template) => {
-            addFromTemplate.mutate(template);
-          }}
-          onClose={() => {
-            setTemplatesOpen(false);
-          }}
-        />
-      )}
     </div>
   );
 }

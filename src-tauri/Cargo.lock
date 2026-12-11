@@ -1955,6 +1955,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-appicon",
  "tauri-plugin-documents",
+ "tauri-plugin-launch",
  "tauri-plugin-reminders",
  "tauri-plugin-speech",
  "tempfile",
@@ -3498,6 +3499,17 @@ name = "tauri-plugin-documents"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "tauri",
+ "tauri-plugin",
+ "thiserror 2.0.19",
+]
+
+[[package]]
+name = "tauri-plugin-launch"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
  "tauri",
  "tauri-plugin",
  "thiserror 2.0.19",

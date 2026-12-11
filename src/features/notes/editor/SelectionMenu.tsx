@@ -6,9 +6,9 @@ import { FORMAT_BUTTON, useFormatActions, type FormatActionKey } from "./formatA
 /**
  * What is worth offering over a selection: the marks and the block shapes that
  * are normally applied to text one has just picked out. The list toggles stay
- * out — turning a highlighted phrase into a list is a whole-paragraph decision
- * and belongs to the bar, and five buttons is what fits above a selection on a
- * phone without covering the words being formatted.
+ * out — turning a highlighted phrase into a list is a whole-paragraph decision,
+ * made by typing `- ` or `1. ` at the start of the line, and five buttons is
+ * what fits above a selection on a phone without covering the words.
  */
 const SELECTION_ACTIONS: readonly FormatActionKey[] = ["bold", "italic", "h2", "h3", "quote"];
 

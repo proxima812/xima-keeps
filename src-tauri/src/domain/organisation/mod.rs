@@ -23,6 +23,8 @@ pub struct Tag {
     pub name: String,
     /// How many notes wear it, for showing the useful ones first.
     pub usage_count: i64,
+    /// A palette id the UI paints the chip with, or `None` for the plain look.
+    pub color: Option<String>,
 }
 
 /// A label the user typed, trimmed and accepted, alongside the key it is
@@ -98,6 +100,10 @@ pub trait OrganisationRepository: Send + Sync {
     /// # Errors
     /// Fails if no such tag exists, or on a database error.
     fn delete_tag(&self, id: TagId) -> AppResult<()>;
+
+    /// # Errors
+    /// Fails when the tag does not exist or the write fails.
+    fn set_tag_color(&self, id: TagId, color: Option<&str>, now: Timestamp) -> AppResult<Tag>;
 
     /// # Errors
     /// Fails on a database error.

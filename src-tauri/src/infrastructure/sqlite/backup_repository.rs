@@ -1,6 +1,6 @@
 //! The database as something that can be copied, and the log of copies made.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rusqlite::{params, OptionalExtension as _, Row};
@@ -15,18 +15,36 @@ use super::{backup, Database};
 pub struct SqliteBackupArchive {
     database: Arc<Database>,
     clock: SharedClock,
+    /// Where attachment files live, so a backup can carry them. `None` backs
+    /// up the database alone.
+    attachments: Option<PathBuf>,
 }
 
 impl SqliteBackupArchive {
     #[must_use]
     pub fn new(database: Arc<Database>, clock: SharedClock) -> Self {
-        Self { database, clock }
+        Self {
+            database,
+            clock,
+            attachments: None,
+        }
+    }
+
+    /// Makes backups carry the attachment files kept under `root`.
+    #[must_use]
+    pub fn with_attachments(mut self, root: PathBuf) -> Self {
+        self.attachments = Some(root);
+        self
     }
 }
 
 impl BackupArchive for SqliteBackupArchive {
     fn snapshot_to(&self, destination: &Path) -> AppResult<()> {
-        self.database.snapshot_to(destination)
+        self.database.snapshot_to(destination)?;
+        if let Some(root) = &self.attachments {
+            backup::pack_attachments(destination, root)?;
+        }
+        Ok(())
     }
 
     fn inspect(&self, path: &Path) -> AppResult<BackupContents> {
@@ -34,8 +52,17 @@ impl BackupArchive for SqliteBackupArchive {
     }
 
     fn restore_from(&self, source: &Path) -> AppResult<()> {
+        // Files first: a restore that stopped halfway leaves extra files on
+        // disk, which is harmless, rather than rows pointing at nothing.
+        if let Some(root) = &self.attachments {
+            backup::unpack_attachments(source, root)?;
+        }
         self.database
-            .restore_from(source, self.clock.now().as_millis())
+            .restore_from(source, self.clock.now().as_millis())?;
+        if let Some(root) = &self.attachments {
+            self.database.settle_attachments(root)?;
+        }
+        Ok(())
     }
 }
 

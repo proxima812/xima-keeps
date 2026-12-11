@@ -1,6 +1,18 @@
-import { Archive, ArchiveRestore, BellRing, RotateCcw, Trash2 } from "lucide-react";
+import {
+  Archive,
+  ArchiveRestore,
+  BellRing,
+  Flame,
+  Lock,
+  Pin,
+  PinOff,
+  RotateCcw,
+  Trash2,
+} from "lucide-react";
 
+import { useAttachmentImage } from "@/features/attachments/useAttachmentImage";
 import type { NoteSummary } from "@/features/notes/api";
+import { presetClass, tagPaint } from "@/features/organisation/presetTags";
 import { dueSentence } from "@/features/reminders/dueLabel";
 import { useLanguage, useT } from "@/shared/i18n";
 import { findGradient } from "@/shared/lib/gradients";
@@ -19,6 +31,8 @@ export type NoteCardActions =
       readonly kind: "library";
       readonly onArchive: () => void;
       readonly onDelete: () => void;
+      /** Absent where pinning means nothing, such as the reminders screen. */
+      readonly onPin?: () => void;
     }
   | {
       readonly kind: "trash";
@@ -38,6 +52,71 @@ interface NoteCardProps {
    * not going to ask for anything.
    */
   readonly reminderAt?: number | null;
+  /** The finger went down on the card: a good moment to start reading it. */
+  readonly onIntent?: () => void;
+  /** Colours chosen for tags, by name; the card itself only knows names. */
+  readonly tagColors?: ReadonlyMap<string, string | null>;
+  /** Days in a row, for a habit; `null` for anything else. */
+  readonly streak?: { readonly days: number; readonly doneToday: boolean } | null;
+}
+
+/**
+ * The note's picture across the top of the card, edge to edge, the way a link
+ * shows its page's og:image. Only the thumbnail is read: a card is a few
+ * hundred pixels wide, and a list of them must not pull in camera originals.
+ */
+function Cover({ id }: { readonly id: string }): React.JSX.Element | null {
+  const src = useAttachmentImage(id, true);
+  if (src === undefined) {
+    return <div aria-hidden="true" className="bg-content/5 -mx-3 -mt-3 mb-2 aspect-[16/10]" />;
+  }
+  return (
+    <img
+      src={src}
+      alt=""
+      decoding="async"
+      className="-mx-3 -mt-3 mb-2 aspect-[16/10] w-[calc(100%+1.5rem)] max-w-none object-cover"
+    />
+  );
+}
+
+/**
+ * The tags under the text. A preset wears its gradient as a small pill; any
+ * other tag stays a quiet `#name`, so the presets read as the signal they are.
+ */
+function CardTags({
+  tags,
+  muted,
+  colors,
+}: {
+  readonly tags: readonly string[];
+  readonly muted: string;
+  readonly colors: ReadonlyMap<string, string | null> | undefined;
+}): React.JSX.Element {
+  const paintOf = (tag: string) => tagPaint(tag, colors?.get(tag));
+  const presets = tags.flatMap((tag) => {
+    const preset = paintOf(tag);
+    return preset === null ? [] : [{ tag, preset }];
+  });
+  const plain = tags.filter((tag) => paintOf(tag) === null);
+
+  return (
+    <div className="mt-2 flex min-w-0 flex-wrap items-center gap-1">
+      {presets.map(({ tag, preset }) => (
+        <span
+          key={tag}
+          className={`${presetClass(preset)} rounded-full px-2 py-0.5 text-[11px] leading-4 font-semibold`}
+        >
+          {tag}
+        </span>
+      ))}
+      {plain.length > 0 && (
+        <span className={`min-w-0 truncate text-xs ${muted}`}>
+          {plain.map((tag) => `#${tag}`).join(" ")}
+        </span>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -85,6 +164,9 @@ export function NoteCard({
   actions,
   busy,
   reminderAt = null,
+  onIntent,
+  tagColors,
+  streak = null,
 }: NoteCardProps): React.JSX.Element {
   const t = useT();
   const gradient = findGradient(note.color);
@@ -159,19 +241,39 @@ export function NoteCard({
         // A column, not a row: two of these sit side by side now, and at half the
         // width there is no room for buttons beside the text. They go under it,
         // where the thumb reaches them just as easily.
-        className={`relative flex flex-col rounded-2xl p-3 ${
+        className={`relative flex flex-col overflow-hidden rounded-2xl p-3 ${
           gradient === null ? "bg-surface-raised" : "note-surface"
         } ${busy ? "opacity-50" : ""} ${swipe.dragging ? "" : "transition-transform duration-[180ms]"}`}
       >
+        {note.background !== null && !note.isLocked && <Cover id={note.background} />}
         <button
           type="button"
           onClick={onOpen}
+          onPointerDown={onIntent}
           className="flex min-w-0 flex-col text-left"
           aria-label={t("card.open", { title })}
         >
           {/* Two lines rather than one: a title cut off at half the screen width
               usually stops before it has said anything. */}
-          <p className="line-clamp-2 font-medium break-words">{title}</p>
+          <p className="line-clamp-2 font-medium break-words">
+            {note.isPinned && (
+              <Pin
+                aria-label={t("card.pinned")}
+                className="text-accent mr-1 mb-0.5 inline size-3.5 rotate-45"
+              />
+            )}
+            {note.isLocked && (
+              <Lock aria-label={t("lock.locked")} className="mr-1 mb-0.5 inline size-3.5" />
+            )}
+            {title}
+          </p>
+          {note.isLocked && (
+            <p
+              className={`mt-1 text-sm ${gradient === null ? "text-content-muted" : "note-ink-muted"}`}
+            >
+              {t("lock.hidden")}
+            </p>
+          )}
           {note.preview !== "" && (
             <p
               className={`mt-1 line-clamp-4 text-sm break-words whitespace-pre-line ${
@@ -185,13 +287,11 @@ export function NoteCard({
               where the note belongs, which is worth less room than what it
               says. One line — the rest are counted rather than wrapped. */}
           {note.tags.length > 0 && (
-            <p
-              className={`mt-2 truncate text-xs ${
-                gradient === null ? "text-content-muted" : "note-ink-muted"
-              }`}
-            >
-              {note.tags.map((tag) => `#${tag}`).join(" ")}
-            </p>
+            <CardTags
+              tags={note.tags}
+              colors={tagColors}
+              muted={gradient === null ? "text-content-muted" : "note-ink-muted"}
+            />
           )}
         </button>
 
@@ -200,10 +300,36 @@ export function NoteCard({
         ) : (
           reminderAt !== null && <ReminderChip at={reminderAt} />
         )}
+        {streak !== null && actions.kind !== "trash" && (
+          <p
+            data-panel=""
+            className="bg-content/10 mt-2 inline-flex items-center gap-1.5 self-start rounded-full py-1 pr-3 pl-2 text-xs font-medium"
+          >
+            <Flame
+              aria-hidden="true"
+              className={`size-3.5 ${streak.doneToday ? "text-accent" : "opacity-60"}`}
+            />
+            <span className="tabular-nums">{t("habit.streak", { count: streak.days })}</span>
+          </p>
+        )}
 
         <div className="mt-1 -mb-1 flex justify-end gap-1">
           {actions.kind === "library" ? (
             <>
+              {actions.onPin !== undefined && (
+                <button
+                  type="button"
+                  aria-label={note.isPinned ? t("card.unpin") : t("card.pin")}
+                  aria-pressed={note.isPinned}
+                  onClick={actions.onPin}
+                  disabled={busy}
+                  className={`hover:text-content flex size-9 shrink-0 items-center justify-center rounded-full disabled:opacity-40 ${
+                    note.isPinned ? "text-accent" : "text-content-muted"
+                  }`}
+                >
+                  {note.isPinned ? <PinOff className="size-4" /> : <Pin className="size-4" />}
+                </button>
+              )}
               <button
                 type="button"
                 aria-label={archived ? t("card.unarchive") : t("card.archive")}

@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -7,6 +8,7 @@ import { fetchLinkPreview as real } from "@/features/links/api";
 import { RichTextEditor } from "./RichTextEditor";
 import { forgetKnownPreviews } from "./linkPreviewStore";
 import { I18nProvider } from "@/shared/i18n";
+import type { NoteId } from "@/shared/types/ids";
 
 /** A document with one link whose text is still the raw address. */
 function documentWith(href: string, text: string): string {
@@ -23,9 +25,17 @@ function documentWith(href: string, text: string): string {
 
 function open(json: string): void {
   render(
-    <I18nProvider>
-      <RichTextEditor initialJson={json} initialText="" onChange={() => {}} />
-    </I18nProvider>,
+    <QueryClientProvider client={new QueryClient()}>
+      <I18nProvider>
+        <RichTextEditor
+          initialJson={json}
+          initialText=""
+          onChange={() => {}}
+          noteId={"018f0000-0000-7000-8000-000000000000" as NoteId}
+          onOpenNote={() => {}}
+        />
+      </I18nProvider>
+    </QueryClientProvider>,
   );
 }
 

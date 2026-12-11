@@ -57,7 +57,9 @@ export function linkRangesIn(doc: ProseMirrorNode): LinkRange[] {
       return;
     }
     const href = typeof mark.attrs["href"] === "string" ? mark.attrs["href"] : "";
-    if (href === "") {
+    // A link to another note has no page to fetch a title or an icon from;
+    // it is drawn as a note link by its own style instead.
+    if (href === "" || href.startsWith("note://")) {
       return;
     }
 
